@@ -6,7 +6,8 @@ use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{
-    App, CommandStatus, FileViewMode, FocusTarget, ShellRenderCache, ViewFrame, WorkspaceMode,
+    App, CommandStatus, FileViewMode, FocusTarget, LayoutRects, ShellRenderCache, ViewFrame,
+    WorkspaceMode, working_changes_display_row_count,
 };
 use crate::theme::{
     LayoutProfile, Palette, render_startup_logo, take_prefix_by_width, truncate_to_width,
@@ -27,10 +28,8 @@ pub fn render_workspace(frame: &mut Frame, area: Rect, app: &mut App, profile: L
     }
 }
 
-fn render_shell_stream(frame: &mut Frame, area: Rect, app: &mut App, profile: LayoutProfile) {
-    app.layout_rects.workspace_body = area;
-
-    let max_w = area.width.max(1) as usize;
+fn ensure_shell_render_cache(app: &mut App, width: u16, profile: LayoutProfile) {
+    let max_w = width.max(1) as usize;
     let compact = profile.is_compact();
     let spinner_idx = if app.shell.running_block_id.is_some() {
         Some(app.spinner_tick % SPINNER.len())
@@ -42,7 +41,7 @@ fn render_shell_stream(frame: &mut Frame, area: Rect, app: &mut App, profile: La
     let block_lines_sum: usize = app.shell.blocks.iter().map(|b| b.lines.len()).sum();
 
     let cache_valid = app.shell.render_cache.as_ref().is_some_and(|c| {
-        c.width == area.width
+        c.width == width
             && c.compact == compact
             && c.revision == app.shell.revision
             && c.block_count == block_count
@@ -53,82 +52,103 @@ fn render_shell_stream(frame: &mut Frame, area: Rect, app: &mut App, profile: La
             && c.branch_display == branch_display
     });
 
-    if !cache_valid {
-        let mut lines: Vec<Line<'static>> = Vec::new();
-        if app.shell.show_logo {
-            lines.extend(render_startup_logo(
-                profile,
-                &app.repo_status.repo_name,
-                &branch_display,
-                app.repo_status.in_repo,
-            ));
-        }
-
-        let spinner_char = SPINNER[spinner_idx.unwrap_or(0)];
-
-        for block in &app.shell.blocks {
-            let mut header_spans = vec![
-                Span::styled(
-                    "❯ ",
-                    Style::default()
-                        .fg(Palette::ACCENT)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    truncate_to_width(&block.command, max_w.saturating_sub(14)),
-                    Style::default()
-                        .fg(Palette::TEXT)
-                        .add_modifier(Modifier::BOLD),
-                ),
-            ];
-            match block.status {
-                CommandStatus::Running => {
-                    header_spans.push(Span::styled(
-                        format!("  {spinner_char}"),
-                        Style::default().fg(Palette::YELLOW),
-                    ));
-                }
-                CommandStatus::Exited(Some(0)) => {
-                    header_spans.push(Span::styled("  ✓", Style::default().fg(Palette::GREEN)));
-                }
-                CommandStatus::Exited(Some(code)) => {
-                    header_spans.push(Span::styled(
-                        format!("  ✗ {code}"),
-                        Style::default().fg(Palette::RED),
-                    ));
-                }
-                CommandStatus::Exited(None) => {}
-                CommandStatus::Cancelled => {
-                    header_spans.push(Span::styled(
-                        "  ■ stopped",
-                        Style::default().fg(Palette::YELLOW),
-                    ));
-                }
-            }
-            lines.push(Line::from(header_spans));
-
-            for raw_line in &block.lines {
-                wrap_styled_line(raw_line, max_w, &mut lines);
-            }
-            lines.push(Line::default());
-        }
-
-        app.shell.render_cache = Some(ShellRenderCache {
-            width: area.width,
-            compact,
-            revision: app.shell.revision,
-            block_count,
-            block_lines_sum,
-            spinner_idx,
-            repo_name: app.repo_status.repo_name.clone(),
-            branch_display,
-            in_repo: app.repo_status.in_repo,
-            lines,
-        });
+    if cache_valid {
+        return;
     }
 
-    let total = app.shell.render_cache.as_ref().map_or(0, |c| c.lines.len());
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if app.shell.show_logo {
+        lines.extend(render_startup_logo(
+            profile,
+            &app.repo_status.repo_name,
+            &branch_display,
+            app.repo_status.in_repo,
+        ));
+    }
+
+    let spinner_char = SPINNER[spinner_idx.unwrap_or(0)];
+
+    for block in &app.shell.blocks {
+        let mut header_spans = vec![
+            Span::styled(
+                "❯ ",
+                Style::default()
+                    .fg(Palette::ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                truncate_to_width(&block.command, max_w.saturating_sub(14)),
+                Style::default()
+                    .fg(Palette::TEXT)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ];
+        match block.status {
+            CommandStatus::Running => {
+                header_spans.push(Span::styled(
+                    format!("  {spinner_char}"),
+                    Style::default().fg(Palette::YELLOW),
+                ));
+            }
+            CommandStatus::Exited(Some(0)) => {
+                header_spans.push(Span::styled("  ✓", Style::default().fg(Palette::GREEN)));
+            }
+            CommandStatus::Exited(Some(code)) => {
+                header_spans.push(Span::styled(
+                    format!("  ✗ {code}"),
+                    Style::default().fg(Palette::RED),
+                ));
+            }
+            CommandStatus::Exited(None) => {}
+            CommandStatus::Cancelled => {
+                header_spans.push(Span::styled(
+                    "  ■ stopped",
+                    Style::default().fg(Palette::YELLOW),
+                ));
+            }
+        }
+        lines.push(Line::from(header_spans));
+
+        for raw_line in &block.lines {
+            wrap_styled_line(raw_line, max_w, &mut lines);
+        }
+        lines.push(Line::default());
+    }
+
+    app.shell.render_cache = Some(ShellRenderCache {
+        width,
+        compact,
+        revision: app.shell.revision,
+        block_count,
+        block_lines_sum,
+        spinner_idx,
+        repo_name: app.repo_status.repo_name.clone(),
+        branch_display,
+        in_repo: app.repo_status.in_repo,
+        lines,
+    });
+}
+
+fn render_shell_stream(frame: &mut Frame, area: Rect, app: &mut App, profile: LayoutProfile) {
+    app.layout_rects.workspace_body = area;
+
     let view_h = area.height as usize;
+    let can_show_sb = area.width >= 12 && area.height >= 2;
+    let prev_overflow = app.shell.total_rendered_lines > view_h && can_show_sb;
+    let mut content_w = if prev_overflow {
+        area.width - 1
+    } else {
+        area.width
+    };
+
+    ensure_shell_render_cache(app, content_w, profile);
+    let mut total = app.shell.render_cache.as_ref().map_or(0, |c| c.lines.len());
+    if total > view_h && can_show_sb && content_w == area.width {
+        content_w = area.width - 1;
+        ensure_shell_render_cache(app, content_w, profile);
+        total = app.shell.render_cache.as_ref().map_or(0, |c| c.lines.len());
+    }
+
     app.shell.total_rendered_lines = total;
     app.shell.viewport_height = view_h;
 
@@ -139,11 +159,42 @@ fn render_shell_stream(frame: &mut Frame, area: Rect, app: &mut App, profile: La
         app.shell.scroll_offset = app.shell.scroll_offset.min(max_scroll);
     }
 
+    let show_sb = total > view_h && can_show_sb;
+    let content_area = if show_sb {
+        Rect {
+            width: area.width - 1,
+            ..area
+        }
+    } else {
+        area
+    };
+
     if let Some(cache) = &app.shell.render_cache {
         let start = app.shell.scroll_offset.min(cache.lines.len());
         let end = (start + view_h).min(cache.lines.len());
         let visible = cache.lines[start..end].to_vec();
-        frame.render_widget(Paragraph::new(visible), area);
+        frame.render_widget(Paragraph::new(visible), content_area);
+    }
+
+    if show_sb {
+        let sb_area = Rect {
+            x: area.x + area.width - 1,
+            y: area.y,
+            width: 1,
+            height: area.height,
+        };
+        render_scrollbar(
+            frame,
+            sb_area,
+            app.shell.scroll_offset,
+            view_h,
+            total,
+            app.focus == FocusTarget::Workspace,
+            &mut app.layout_rects,
+        );
+    } else {
+        app.layout_rects.scrollbar = None;
+        app.layout_rects.scroll_thumb_y = None;
     }
 }
 
@@ -193,36 +244,160 @@ fn render_interactive_workspace(
 
     render_interactive_header(frame, header_area, app, profile);
 
+    let body_h = body_area.height as usize;
+    let can_show_sb = body_area.width >= 12 && body_area.height >= 2;
+    let show_sb_hint = can_show_sb
+        && match &app.workspace_mode {
+            WorkspaceMode::Interactive(stack) => match stack.last() {
+                Some(ViewFrame::Commits(s)) => s.commits.len() > body_h,
+                Some(ViewFrame::Tree(s)) => s.rows.len() > body_h,
+                Some(ViewFrame::CommitFiles(s)) => s.files.len() > body_h,
+                Some(ViewFrame::WorkingChanges(_)) => {
+                    working_changes_display_row_count(&app.repo_status.changes) > body_h
+                }
+                Some(ViewFrame::Explore(s)) => s.rows.len() > body_h,
+                Some(ViewFrame::FileDiff(s)) => match s.view_mode {
+                    FileViewMode::Diff => {
+                        s.total_lines > body_h
+                            || (s.diff_cache.is_none()
+                                && s.document.as_ref().is_some_and(|d| {
+                                    d.hunks.iter().map(|h| h.lines.len() + 1).sum::<usize>()
+                                        > body_h
+                                }))
+                    }
+                    FileViewMode::Editor => {
+                        s.editor_total_lines > body_h
+                            || (s.editor_cache.is_none()
+                                && s.editor_doc
+                                    .as_ref()
+                                    .is_some_and(|d| d.lines.len() > body_h))
+                    }
+                },
+                None => false,
+            },
+            WorkspaceMode::ShellStream => false,
+        };
+
+    let content_area = if show_sb_hint {
+        Rect {
+            width: body_area.width - 1,
+            ..body_area
+        }
+    } else {
+        body_area
+    };
+
     let WorkspaceMode::Interactive(mut stack) =
         std::mem::replace(&mut app.workspace_mode, WorkspaceMode::ShellStream)
     else {
         return;
     };
 
+    let mut scroll_info: Option<(usize, usize)> = None;
     if let Some(top) = stack.last_mut() {
         match top {
             ViewFrame::Commits(state) => {
-                views::commits::render(frame, body_area, state, app, profile);
+                views::commits::render(frame, content_area, state, app, profile);
+                scroll_info = Some((state.scroll_offset, state.commits.len()));
             }
             ViewFrame::Tree(state) => {
-                views::tree::render(frame, body_area, state, app, profile);
+                views::tree::render(frame, content_area, state, app, profile);
+                scroll_info = Some((state.scroll_offset, state.rows.len()));
             }
             ViewFrame::CommitFiles(state) => {
-                views::files::render_commit_files(frame, body_area, state, app, profile);
+                views::files::render_commit_files(frame, content_area, state, app, profile);
+                scroll_info = Some((state.scroll_offset, state.files.len()));
             }
             ViewFrame::WorkingChanges(state) => {
-                views::files::render_working_changes(frame, body_area, state, app, profile);
+                views::files::render_working_changes(frame, content_area, state, app, profile);
+                scroll_info = Some((state.scroll_offset, state.total_display_rows));
             }
             ViewFrame::Explore(state) => {
-                views::explore::render(frame, body_area, state, app, profile);
+                views::explore::render(frame, content_area, state, app, profile);
+                scroll_info = Some((state.scroll_offset, state.rows.len()));
             }
             ViewFrame::FileDiff(state) => {
-                views::diff::render(frame, body_area, state, profile);
+                views::diff::render(frame, content_area, state, profile);
+                scroll_info = Some(match state.view_mode {
+                    FileViewMode::Diff => (state.scroll_offset, state.total_lines),
+                    FileViewMode::Editor => (state.editor_scroll_offset, state.editor_total_lines),
+                });
             }
         }
     }
 
+    if show_sb_hint
+        && let Some((offset, total)) = scroll_info
+        && total > body_h
+    {
+        let sb_area = Rect {
+            x: body_area.x + body_area.width - 1,
+            y: body_area.y,
+            width: 1,
+            height: body_area.height,
+        };
+        render_scrollbar(
+            frame,
+            sb_area,
+            offset,
+            body_h,
+            total,
+            focused,
+            &mut app.layout_rects,
+        );
+    } else {
+        app.layout_rects.scrollbar = None;
+        app.layout_rects.scroll_thumb_y = None;
+    }
+
     app.workspace_mode = WorkspaceMode::Interactive(stack);
+}
+
+fn render_scrollbar(
+    frame: &mut Frame,
+    area: Rect,
+    offset: usize,
+    view_h: usize,
+    total: usize,
+    focused: bool,
+    layout_rects: &mut LayoutRects,
+) {
+    if area.width == 0 || area.height == 0 || total <= view_h || view_h == 0 {
+        layout_rects.scrollbar = None;
+        layout_rects.scroll_thumb_y = None;
+        return;
+    }
+
+    let sb_h = area.height as usize;
+    let thumb_h = ((view_h * sb_h) / total).clamp(1, sb_h);
+    let max_scroll = total.saturating_sub(view_h);
+    let track_travel = sb_h.saturating_sub(thumb_h);
+    let thumb_top = if max_scroll == 0 || track_travel == 0 {
+        0
+    } else {
+        ((offset.min(max_scroll) * track_travel) + max_scroll / 2) / max_scroll
+    };
+    let thumb_end = thumb_top + thumb_h;
+
+    let track_style = Style::default().fg(Palette::BORDER_DIM);
+    let thumb_style = Style::default().fg(if focused {
+        Palette::ACCENT
+    } else {
+        Palette::SUBTLE
+    });
+
+    let mut lines = Vec::with_capacity(sb_h);
+    for row in 0..sb_h {
+        if row >= thumb_top && row < thumb_end {
+            lines.push(Line::from(Span::styled("█", thumb_style)));
+        } else {
+            lines.push(Line::from(Span::styled("│", track_style)));
+        }
+    }
+
+    frame.render_widget(Paragraph::new(lines), area);
+    layout_rects.scrollbar = Some(area);
+    layout_rects.scroll_thumb_y = Some((area.y + thumb_top as u16, area.y + thumb_end as u16));
 }
 
 fn render_interactive_header(frame: &mut Frame, area: Rect, app: &mut App, profile: LayoutProfile) {

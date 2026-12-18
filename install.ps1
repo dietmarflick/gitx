@@ -96,6 +96,22 @@ try {
 
     Write-Host "Installed gitx to $ExeDest"
     & $ExeDest --version
+
+    if ($HOME) {
+        $ConfigFile = Join-Path $HOME '.gitx.config'
+        if (-not (Test-Path -LiteralPath $ConfigFile)) {
+            $DefaultConfig = @(
+                '# gitx configuration (~/.gitx.config)'
+                '#'
+                '# Set to true to keep the terminal cursor off the prompt input (useful on mobile'
+                '# terminals like Pixel Terminal to avoid triggering the virtual keyboard).'
+                'hide_prompt_cursor = false'
+                ''
+            ) -join "`n"
+            [System.IO.File]::WriteAllText($ConfigFile, $DefaultConfig, [System.Text.UTF8Encoding]::new($false))
+            Write-Host "Created default config at $ConfigFile"
+        }
+    }
 } finally {
     Remove-Item -Path $TempDir -Recurse -Force -ErrorAction SilentlyContinue
 }
