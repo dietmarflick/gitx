@@ -1,0 +1,127 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            archive: gitx-linux-x64.tar.gz
+            binary: gitx
+            use_zigbuild: true
+          - name: linux-arm64
+            os: ubuntu-latest
+            target: aarch64-unknown-linux-musl
+            archive: gitx-linux-arm64.tar.gz
+            binary: gitx
+            use_zigbuild: true
+          - name: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: gitx-windows-x64.zip
+            binary: gitx.exe
+            use_zigbuild: false
+          - name: windows-arm64
+            os: windows-latest
+            target: aarch64-pc-windows-msvc
+            archive: gitx-windows-arm64.zip
+            binary: gitx.exe
+            use_zigbuild: false
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Install Zig & cargo-zigbuild
+        if: matrix.use_zigbuild
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild,zig
+
+      - name: Build binary (Linux musl via zigbuild)
+        if: matrix.use_zigbuild
+        run: cargo zigbuild --release --locked --target ${{ matrix.target }}
+
+      - name: Build binary (Windows MSVC)
+        if: ${{ !matrix.use_zigbuild }}
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package Linux archive
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p staging dist
+          cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" "staging/${{ matrix.binary }}"
+          chmod 0755 "staging/${{ matrix.binary }}"
+          cp LICENSE README.md staging/
+          tar -czf "dist/${{ matrix.archive }}" -C staging "${{ matrix.binary }}" LICENSE README.md
+
+      - name: Package Windows archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path staging, dist | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.binary }}" "staging/${{ matrix.binary }}"
+          Copy-Item LICENSE, README.md staging/
+          Compress-Archive -Path staging\* -DestinationPath "dist/${{ matrix.archive }}" -Force
+
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist/${{ matrix.archive }}
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        run: |
+          cd dist
+          sha256sum gitx-*.tar.gz gitx-*.zip > checksums.txt
+          cat checksums.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${{ github.ref_name }}" >/dev/null 2>&1; then
+            gh release upload "${{ github.ref_name }}" dist/* --clobber
+          else
+            gh release create "${{ github.ref_name }}" dist/* \
+              --title "${{ github.ref_name }}" \
+              --generate-notes
+          fi

@@ -64,13 +64,31 @@ Type `/` in the prompt (or tap the **` / `** pill at the bottom-right) to open a
 - **Double-Tap** (in file viewer or empty space) or **Swipe Right**: Navigate back one screen.
 - **Scroll Wheel / Vertical Drag**: Scroll shell output, lists, and file views smoothly.
 
-## Requirements & Building
+## Installation
+
+### Linux (x64 & arm64)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/dietmarflick/gitx/main/install.sh | sh
+```
+
+### Windows (x64 & arm64, PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/dietmarflick/gitx/main/install.ps1 | iex
+```
+
+Optional environment variable overrides:
+- `GITX_VERSION` — install a specific release tag (default: `latest`, e.g. `v0.1.0`)
+- `GITX_INSTALL_DIR` — override target bin directory (defaults to `$PREFIX/bin` on Termux or `~/.local/bin` on Linux, and `%LOCALAPPDATA%\Programs\gitx\bin` on Windows)
+
+## Requirements & Building from Source
 
 - **Git** installed and available on `PATH`
 - **Rust toolchain** (edition 2024, tested with Rust `1.99.1`)
 
 ```bash
-git clone <repo-url>
+git clone https://github.com/dietmarflick/gitx.git
 cd gitx
 cargo build --release
 ```
@@ -80,6 +98,15 @@ Run `gitx` in the current directory or point it at any repository with `-C`:
 ```bash
 ./target/release/gitx
 ./target/release/gitx -C /path/to/repo
+```
+
+## Releases
+
+Pushing a version tag triggers `.github/workflows/release.yml` to build and publish `linux-x64`, `linux-arm64`, `windows-x64`, and `windows-arm64` archives along with `checksums.txt`:
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
 ```
 
 ## License
