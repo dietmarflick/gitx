@@ -56,11 +56,15 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
-      - name: Install Zig & cargo-zigbuild
+      - name: Install Zig
+        if: matrix.use_zigbuild
+        uses: mlugg/setup-zig@v2
+
+      - name: Install cargo-zigbuild
         if: matrix.use_zigbuild
         uses: taiki-e/install-action@v2
         with:
-          tool: cargo-zigbuild,zig
+          tool: cargo-zigbuild
 
       - name: Build binary (Linux musl via zigbuild)
         if: matrix.use_zigbuild
