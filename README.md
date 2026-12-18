@@ -31,18 +31,6 @@ gitx
 gitx -C /path/to/repo
 ```
 
-### Configuration (`~/.gitx.config`)
-
-Both installers create a default `~/.gitx.config` (`%USERPROFILE%\.gitx.config` on Windows) if one does not already exist, leaving existing configs untouched on updates:
-
-```ini
-# Set to true to keep the terminal cursor off the prompt input (useful on mobile
-# terminals like Pixel Terminal to avoid triggering the virtual keyboard).
-hide_prompt_cursor = false
-```
-
-You can also override this per run from the command line with `--hide-prompt-cursor` or `--show-prompt-cursor`.
-
 ## Features
 
 - **Responsive Layout & Live Resize**: Adapts automatically across compact mobile (`< 60` cols), medium (`60–109` cols), wide desktop (`≥ 110` cols), and low-height (`< 14` rows, e.g. on-screen keyboard open) viewports.
@@ -98,7 +86,7 @@ Type `/` in the prompt (or tap the **` / `** pill at the bottom-right) to open a
 
 ### Mouse & Mobile Touch
 
-- **Tap / Click**: Select rows, toggle folders, or activate header/status pills (` / `, `▲`, `▼`, `←`, `File`/`Diff`, `↓`, `⊟ Fold` / `⊞ All`), and tap or drag the right-edge scrollbar.
+- **Tap / Click**: Select rows, toggle folders, or activate header/status pills (` / `, `←`, `File`/`Diff`, `↓`, `⊟ Fold` / `⊞ All`).
 - **Second Tap / Double-Tap on a file row**: Open the file.
 - **Double-Tap** (in file viewer or empty space) or **Swipe Right**: Navigate back one screen.
 - **Scroll Wheel / Vertical Drag**: Scroll shell output, lists, and file views smoothly.

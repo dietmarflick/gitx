@@ -44,7 +44,6 @@ pub fn render(frame: &mut Frame, app: &mut App) {
 
     if let Some((cx, cy)) = cursor_pos
         && app.focus == FocusTarget::Prompt
-        && !app.config.hide_prompt_cursor
     {
         frame.set_cursor_position((cx, cy));
     }

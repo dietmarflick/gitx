@@ -13,7 +13,6 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::commands::{SlashCommand, SlashCommandId, filter_commands, match_exact_command};
-use crate::config::Config;
 use crate::event::AppEvent;
 use crate::explore::{
     ExploreFileEntry, ExploreRow, ExploreStatus, all_dir_paths, build_visible_rows,
@@ -104,45 +103,6 @@ pub struct CommitFilesState {
 pub struct WorkingChangesState {
     pub selected: usize,
     pub scroll_offset: usize,
-    pub total_display_rows: usize,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WorkingChangeDisplayRow {
-    Header(WorkingChangeGroup, usize),
-    Item(usize),
-}
-
-/// Builds the grouped display row list (section headers + change indices) for Working Changes.
-pub fn build_working_changes_display_rows(status: &RepoStatus) -> Vec<WorkingChangeDisplayRow> {
-    let mut rows = Vec::with_capacity(status.changes.len() + 3);
-    let mut prev_group: Option<WorkingChangeGroup> = None;
-    for (idx, item) in status.changes.iter().enumerate() {
-        if prev_group != Some(item.group) {
-            let count = match item.group {
-                WorkingChangeGroup::Staged => status.staged_count,
-                WorkingChangeGroup::Unstaged => status.unstaged_count + status.conflicted_count,
-                WorkingChangeGroup::Untracked => status.untracked_count,
-            };
-            rows.push(WorkingChangeDisplayRow::Header(item.group, count));
-            prev_group = Some(item.group);
-        }
-        rows.push(WorkingChangeDisplayRow::Item(idx));
-    }
-    rows
-}
-
-/// Returns the number of rendered rows (headers + items) for Working Changes without allocating.
-pub fn working_changes_display_row_count(changes: &[WorkingChange]) -> usize {
-    let mut count = changes.len();
-    let mut prev_group: Option<WorkingChangeGroup> = None;
-    for item in changes {
-        if prev_group != Some(item.group) {
-            count += 1;
-            prev_group = Some(item.group);
-        }
-    }
-    count
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -416,14 +376,10 @@ fn next_grapheme_boundary(s: &str, byte_idx: usize) -> usize {
 pub struct LayoutRects {
     pub workspace: Rect,
     pub workspace_body: Rect,
-    pub scrollbar: Option<Rect>,
-    pub scroll_thumb_y: Option<(u16, u16)>,
     pub back_button: Option<Rect>,
     pub view_mode_button: Option<Rect>,
     pub next_change_button: Option<Rect>,
     pub fold_all_button: Option<Rect>,
-    pub scroll_up_button: Option<Rect>,
-    pub scroll_down_button: Option<Rect>,
     pub menu_button: Option<Rect>,
     pub slash_menu: Option<Rect>,
     pub slash_menu_rows: Vec<(u16, usize)>,
@@ -441,7 +397,6 @@ struct DragState {
     last_y: u16,
     scrolled_vertically: bool,
     moved_horizontally: bool,
-    dragging_scrollbar: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -468,7 +423,6 @@ pub struct App {
     pub viewport_width: u16,
     pub viewport_height: u16,
     pub status_message: Option<String>,
-    pub config: Config,
     pub app_tx: mpsc::UnboundedSender<AppEvent>,
 
     next_request_id: u64,
@@ -502,29 +456,12 @@ impl App {
             viewport_width: 80,
             viewport_height: 24,
             status_message: None,
-            config: Config::default(),
             app_tx,
             next_request_id: 1,
             refresh_in_flight: false,
             refresh_pending: false,
             touch_drag: None,
             last_click: None,
-        }
-    }
-
-    pub fn with_config(mut self, config: Config) -> Self {
-        self.config = config;
-        if self.config.hide_prompt_cursor {
-            self.focus = FocusTarget::Workspace;
-        }
-        self
-    }
-
-    fn default_shell_focus(&self) -> FocusTarget {
-        if self.config.hide_prompt_cursor {
-            FocusTarget::Workspace
-        } else {
-            FocusTarget::Prompt
         }
     }
 
@@ -1238,48 +1175,10 @@ impl App {
             KeyCode::Right => self.prompt.move_right(),
             KeyCode::Home => self.prompt.move_home(),
             KeyCode::End => self.prompt.move_end(),
-            KeyCode::Up => {
-                let body_h = self.layout_rects.workspace_body.height.max(1) as usize;
-                if matches!(self.workspace_mode, WorkspaceMode::Interactive(_))
-                    && self.prompt.text.is_empty()
-                    && self.prompt.history_idx.is_none()
-                {
-                    self.scroll_workspace_viewport(-1, body_h);
-                } else if matches!(self.workspace_mode, WorkspaceMode::ShellStream)
-                    && self.prompt.text.is_empty()
-                    && self.prompt.history.is_empty()
-                {
-                    self.scroll_shell_by(-1);
-                } else {
-                    self.prompt.history_up();
-                }
-            }
-            KeyCode::Down => {
-                let body_h = self.layout_rects.workspace_body.height.max(1) as usize;
-                if matches!(self.workspace_mode, WorkspaceMode::Interactive(_))
-                    && self.prompt.text.is_empty()
-                    && self.prompt.history_idx.is_none()
-                {
-                    self.scroll_workspace_viewport(1, body_h);
-                } else if matches!(self.workspace_mode, WorkspaceMode::ShellStream)
-                    && self.prompt.text.is_empty()
-                    && self.prompt.history.is_empty()
-                {
-                    self.scroll_shell_by(1);
-                } else {
-                    self.prompt.history_down();
-                }
-            }
-            KeyCode::PageUp => {
-                let body_h = self.layout_rects.workspace_body.height.max(1) as usize;
-                let step = -(body_h.saturating_sub(2).max(4) as isize);
-                self.scroll_workspace_viewport(step, body_h);
-            }
-            KeyCode::PageDown => {
-                let body_h = self.layout_rects.workspace_body.height.max(1) as usize;
-                let step = body_h.saturating_sub(2).max(4) as isize;
-                self.scroll_workspace_viewport(step, body_h);
-            }
+            KeyCode::Up => self.prompt.history_up(),
+            KeyCode::Down => self.prompt.history_down(),
+            KeyCode::PageUp => self.scroll_shell_by(-(self.shell.viewport_height.max(4) as isize)),
+            KeyCode::PageDown => self.scroll_shell_by(self.shell.viewport_height.max(4) as isize),
             KeyCode::Esc => {
                 if !self.prompt.text.is_empty() {
                     self.prompt.clear();
@@ -1445,7 +1344,7 @@ impl App {
                 self.shell.auto_follow = true;
                 self.shell.revision = self.shell.revision.wrapping_add(1);
                 self.workspace_mode = WorkspaceMode::ShellStream;
-                self.focus = self.default_shell_focus();
+                self.focus = FocusTarget::Prompt;
             }
             SlashCommandId::Help => {
                 let id = self.shell.next_block_id;
@@ -1460,9 +1359,7 @@ impl App {
                     Line::raw(
                         "File actions:   e edit | l file log | v Diff/Editor | n/p next/prev | w wrap",
                     ),
-                    Line::raw(
-                        "Pointer/Touch:  Tap select/open | ▲▼ / scrollbar scroll | 2xTap/Swipe→ back",
-                    ),
+                    Line::raw("Pointer/Touch:  Tap select/open | 2xTap or Swipe→ back | [/] menu"),
                 ];
                 self.shell.blocks.push(CommandBlock {
                     id,
@@ -1472,7 +1369,7 @@ impl App {
                 });
                 self.shell.revision = self.shell.revision.wrapping_add(1);
                 self.workspace_mode = WorkspaceMode::ShellStream;
-                self.focus = self.default_shell_focus();
+                self.focus = FocusTarget::Prompt;
                 self.shell.auto_follow = true;
             }
             SlashCommandId::Quit => {
@@ -1555,7 +1452,6 @@ impl App {
         let frame = ViewFrame::WorkingChanges(WorkingChangesState {
             selected: 0,
             scroll_offset: 0,
-            total_display_rows: 0,
         });
         self.workspace_mode = WorkspaceMode::Interactive(vec![frame]);
         self.focus = FocusTarget::Workspace;
@@ -2027,7 +1923,7 @@ impl App {
 
         if return_to_prompt {
             self.workspace_mode = WorkspaceMode::ShellStream;
-            self.focus = self.default_shell_focus();
+            self.focus = FocusTarget::Prompt;
         }
     }
 
@@ -2154,7 +2050,6 @@ impl App {
 
         if let Some((req_id, skip, filter)) = load_more_req
             && let Some(git) = self.git.clone()
-            && tokio::runtime::Handle::try_current().is_ok()
         {
             let tx = self.app_tx.clone();
             tokio::spawn(async move {
@@ -2249,54 +2144,6 @@ impl App {
         }
     }
 
-    pub fn workspace_scroll_metrics(&self) -> Option<(usize, usize, usize)> {
-        match &self.workspace_mode {
-            WorkspaceMode::ShellStream => Some((
-                self.shell.scroll_offset,
-                self.shell.viewport_height.max(1),
-                self.shell.total_rendered_lines,
-            )),
-            WorkspaceMode::Interactive(stack) => {
-                let body_h = self.layout_rects.workspace_body.height.max(1) as usize;
-                match stack.last()? {
-                    ViewFrame::Commits(s) => Some((s.scroll_offset, body_h, s.commits.len())),
-                    ViewFrame::Tree(s) => Some((s.scroll_offset, body_h, s.rows.len())),
-                    ViewFrame::CommitFiles(s) => Some((s.scroll_offset, body_h, s.files.len())),
-                    ViewFrame::WorkingChanges(s) => Some((
-                        s.scroll_offset,
-                        body_h,
-                        s.total_display_rows.max(self.repo_status.changes.len()),
-                    )),
-                    ViewFrame::Explore(s) => Some((s.scroll_offset, body_h, s.rows.len())),
-                    ViewFrame::FileDiff(s) => match s.view_mode {
-                        FileViewMode::Diff => Some((s.scroll_offset, body_h, s.total_lines)),
-                        FileViewMode::Editor => {
-                            Some((s.editor_scroll_offset, body_h, s.editor_total_lines))
-                        }
-                    },
-                }
-            }
-        }
-    }
-
-    fn is_on_scrollbar(&self, x: u16, y: u16) -> bool {
-        let Some(sb) = self.layout_rects.scrollbar else {
-            return false;
-        };
-        if y < sb.y || y >= sb.y + sb.height {
-            return false;
-        }
-        if x == sb.x {
-            return true;
-        }
-        let allow_wide_hit = matches!(self.workspace_mode, WorkspaceMode::ShellStream)
-            || matches!(
-                &self.workspace_mode,
-                WorkspaceMode::Interactive(stack) if matches!(stack.last(), Some(ViewFrame::FileDiff(_)))
-            );
-        allow_wide_hit && sb.x > 0 && x == sb.x - 1
-    }
-
     pub fn handle_mouse(&mut self, mouse: MouseEvent) {
         let x = mouse.column;
         let y = mouse.row;
@@ -2304,39 +2151,13 @@ impl App {
 
         match mouse.kind {
             MouseEventKind::ScrollUp => {
-                if self.focus == FocusTarget::Prompt
-                    && self.prompt.is_menu_open()
-                    && self
-                        .layout_rects
-                        .slash_menu
-                        .is_some_and(|r| rect_contains(r, x, y))
-                {
-                    let len = self.prompt.filtered_commands().len();
-                    if len > 0 {
-                        self.prompt.menu_selected = if self.prompt.menu_selected == 0 {
-                            len - 1
-                        } else {
-                            self.prompt.menu_selected - 1
-                        };
-                    }
-                } else {
-                    self.scroll_workspace_viewport(-(WHEEL_SCROLL_LINES as isize), body_h);
+                if rect_contains(self.layout_rects.workspace, x, y) {
+                    self.scroll_workspace_lines(-(WHEEL_SCROLL_LINES as isize), body_h);
                 }
             }
             MouseEventKind::ScrollDown => {
-                if self.focus == FocusTarget::Prompt
-                    && self.prompt.is_menu_open()
-                    && self
-                        .layout_rects
-                        .slash_menu
-                        .is_some_and(|r| rect_contains(r, x, y))
-                {
-                    let len = self.prompt.filtered_commands().len();
-                    if len > 0 {
-                        self.prompt.menu_selected = (self.prompt.menu_selected + 1) % len;
-                    }
-                } else {
-                    self.scroll_workspace_viewport(WHEEL_SCROLL_LINES as isize, body_h);
+                if rect_contains(self.layout_rects.workspace, x, y) {
+                    self.scroll_workspace_lines(WHEEL_SCROLL_LINES as isize, body_h);
                 }
             }
             MouseEventKind::Down(MouseButton::Left) => {
@@ -2360,57 +2181,16 @@ impl App {
                     return;
                 }
 
-                // Tappable scroll pills in the status bar
-                let half_page = (body_h / 2).max(4) as isize;
-                if let Some(up_btn) = self.layout_rects.scroll_up_button
-                    && rect_contains(up_btn, x, y)
-                {
-                    self.touch_drag = None;
-                    self.last_click = None;
-                    self.scroll_workspace_viewport(-half_page, body_h);
-                    return;
-                }
-                if let Some(down_btn) = self.layout_rects.scroll_down_button
-                    && rect_contains(down_btn, x, y)
-                {
-                    self.touch_drag = None;
-                    self.last_click = None;
-                    self.scroll_workspace_viewport(half_page, body_h);
-                    return;
-                }
-
                 if let Some(menu_btn) = self.layout_rects.menu_button
                     && rect_contains(menu_btn, x, y)
                 {
                     self.touch_drag = None;
-                    self.last_click = None;
                     if self.focus == FocusTarget::Prompt && self.prompt.is_menu_open() {
                         self.prompt.clear();
                     } else {
                         self.focus = FocusTarget::Prompt;
                         self.prompt.set_text("/".to_string());
                     }
-                    return;
-                }
-
-                if self.is_on_scrollbar(x, y) {
-                    self.last_click = None;
-                    if let Some((t_start, t_end)) = self.layout_rects.scroll_thumb_y {
-                        let page_step = body_h.saturating_sub(2).max(3) as isize;
-                        if y < t_start {
-                            self.scroll_workspace_viewport(-page_step, body_h);
-                        } else if y >= t_end {
-                            self.scroll_workspace_viewport(page_step, body_h);
-                        }
-                    }
-                    self.touch_drag = Some(DragState {
-                        start_x: x,
-                        start_y: y,
-                        last_y: y,
-                        scrolled_vertically: true,
-                        moved_horizontally: false,
-                        dragging_scrollbar: true,
-                    });
                     return;
                 }
 
@@ -2421,7 +2201,6 @@ impl App {
                         last_y: y,
                         scrolled_vertically: false,
                         moved_horizontally: false,
-                        dragging_scrollbar: false,
                     });
                 } else if rect_contains(self.layout_rects.prompt, x, y) {
                     self.touch_drag = None;
@@ -2435,46 +2214,18 @@ impl App {
                 }
             }
             MouseEventKind::Drag(MouseButton::Left) => {
-                if self.touch_drag.is_none() && rect_contains(self.layout_rects.workspace, x, y) {
-                    let on_sb = self.is_on_scrollbar(x, y);
-                    self.touch_drag = Some(DragState {
-                        start_x: x,
-                        start_y: y,
-                        last_y: y,
-                        scrolled_vertically: on_sb,
-                        moved_horizontally: false,
-                        dragging_scrollbar: on_sb,
-                    });
-                }
                 if let Some(mut drag) = self.touch_drag {
-                    if drag.dragging_scrollbar {
-                        if let Some(sb) = self.layout_rects.scrollbar
-                            && let Some((_, view_h, total)) = self.workspace_scroll_metrics()
-                        {
-                            let max_scroll = total.saturating_sub(view_h);
-                            if sb.height > 1 && max_scroll > 0 {
-                                let rel_y = y.saturating_sub(sb.y).min(sb.height - 1) as usize;
-                                let span = (sb.height - 1) as usize;
-                                let target = (rel_y * max_scroll + span / 2) / span;
-                                self.set_workspace_scroll_offset(target, body_h);
-                            }
-                            drag.last_y = y;
-                        }
-                        self.touch_drag = Some(drag);
-                        return;
-                    }
-
                     let total_dx = x.abs_diff(drag.start_x);
                     let total_dy = y.abs_diff(drag.start_y);
                     if total_dx >= 3 {
                         drag.moved_horizontally = true;
                     }
-                    if drag.scrolled_vertically || (total_dy >= 1 && total_dy >= total_dx) {
+                    if drag.scrolled_vertically || (total_dy >= 2 && total_dy >= total_dx) {
                         drag.scrolled_vertically = true;
                         let dy = drag.last_y as isize - y as isize;
                         if dy != 0 {
                             // Dragging finger upward scrolls content down (positive offset)
-                            self.scroll_workspace_viewport(dy, body_h);
+                            self.scroll_workspace_lines(dy, body_h);
                             drag.last_y = y;
                         }
                     }
@@ -2485,9 +2236,6 @@ impl App {
                 let Some(drag) = self.touch_drag.take() else {
                     return;
                 };
-                if drag.dragging_scrollbar {
-                    return;
-                }
                 // Swipe right anywhere in an interactive workspace view goes back
                 let is_swipe_right = !drag.scrolled_vertically
                     && x >= drag.start_x + 6
@@ -2508,181 +2256,31 @@ impl App {
         }
     }
 
-    pub fn scroll_workspace_viewport(&mut self, delta: isize, body_h: usize) {
-        if delta == 0 {
-            return;
-        }
-        self.apply_viewport_scroll(
-            |cur, max_scroll| step_offset(cur, delta, max_scroll),
-            body_h,
-            delta > 0,
-        );
-    }
-
-    pub fn set_workspace_scroll_offset(&mut self, target: usize, body_h: usize) {
-        let cur = self
-            .workspace_scroll_metrics()
-            .map(|(off, _, _)| off)
-            .unwrap_or(0);
-        self.apply_viewport_scroll(|_, max_scroll| target.min(max_scroll), body_h, target > cur);
-    }
-
-    fn apply_viewport_scroll<F>(&mut self, compute_target: F, body_h: usize, prefer_down: bool)
-    where
-        F: FnOnce(usize, usize) -> usize,
-    {
-        if matches!(self.workspace_mode, WorkspaceMode::ShellStream) {
-            let max_scroll = self
-                .shell
-                .total_rendered_lines
-                .saturating_sub(self.shell.viewport_height.max(1));
-            let next = compute_target(self.shell.scroll_offset, max_scroll);
-            if next < self.shell.scroll_offset {
-                self.shell.auto_follow = false;
-            } else if next >= max_scroll {
-                self.shell.auto_follow = true;
-            }
-            self.shell.scroll_offset = next;
-            return;
-        }
-
-        let display_rows = if matches!(
-            &self.workspace_mode,
-            WorkspaceMode::Interactive(stack) if matches!(stack.last(), Some(ViewFrame::WorkingChanges(_)))
-        ) {
-            Some(build_working_changes_display_rows(&self.repo_status))
-        } else {
-            None
-        };
-
-        let mut load_more_req: Option<(u64, usize, Option<String>)> = None;
-
-        if let WorkspaceMode::Interactive(stack) = &mut self.workspace_mode
-            && let Some(top) = stack.last_mut()
-        {
-            match top {
-                ViewFrame::FileDiff(s) => {
-                    let (scroll, total) = match s.view_mode {
-                        FileViewMode::Diff => (&mut s.scroll_offset, s.total_lines),
-                        FileViewMode::Editor => (&mut s.editor_scroll_offset, s.editor_total_lines),
-                    };
-                    let max_scroll = total.saturating_sub(body_h);
-                    *scroll = compute_target(*scroll, max_scroll);
-                }
-                ViewFrame::Commits(s) => {
-                    if s.commits.is_empty() {
-                        return;
-                    }
-                    let max_scroll = s.commits.len().saturating_sub(body_h);
-                    s.scroll_offset = compute_target(s.scroll_offset, max_scroll);
-                    let vis_start = s.scroll_offset;
-                    let vis_end =
-                        (s.scroll_offset + body_h.saturating_sub(1)).min(s.commits.len() - 1);
-                    s.selected = s.selected.clamp(vis_start, vis_end);
-                    if s.has_more && !s.loading && s.scroll_offset + body_h + 10 >= s.commits.len()
-                    {
-                        let req = self.next_request_id;
-                        self.next_request_id += 1;
-                        s.loading = true;
-                        s.request_id = req;
-                        load_more_req = Some((req, s.commits.len(), s.file_filter.clone()));
-                    }
-                }
-                ViewFrame::CommitFiles(s) => {
-                    if s.files.is_empty() {
-                        return;
-                    }
-                    let max_scroll = s.files.len().saturating_sub(body_h);
-                    s.scroll_offset = compute_target(s.scroll_offset, max_scroll);
-                    let vis_start = s.scroll_offset;
-                    let vis_end =
-                        (s.scroll_offset + body_h.saturating_sub(1)).min(s.files.len() - 1);
-                    s.selected = s.selected.clamp(vis_start, vis_end);
-                }
-                ViewFrame::Explore(s) => {
-                    if s.rows.is_empty() {
-                        return;
-                    }
-                    let max_scroll = s.rows.len().saturating_sub(body_h);
-                    s.scroll_offset = compute_target(s.scroll_offset, max_scroll);
-                    let vis_start = s.scroll_offset;
-                    let vis_end =
-                        (s.scroll_offset + body_h.saturating_sub(1)).min(s.rows.len() - 1);
-                    s.selected = s.selected.clamp(vis_start, vis_end);
-                }
-                ViewFrame::Tree(s) => {
-                    if s.rows.is_empty() {
-                        return;
-                    }
-                    let max_scroll = s.rows.len().saturating_sub(body_h);
-                    s.scroll_offset = compute_target(s.scroll_offset, max_scroll);
-                    let vis_start = s.scroll_offset;
-                    let vis_end =
-                        (s.scroll_offset + body_h.saturating_sub(1)).min(s.rows.len() - 1);
-                    if s.selected < vis_start || s.selected > vis_end {
-                        let candidate = if prefer_down || s.selected < vis_start {
-                            (vis_start..=vis_end).find(|&i| s.rows[i].commit.is_some())
-                        } else {
-                            (vis_start..=vis_end)
-                                .rev()
-                                .find(|&i| s.rows[i].commit.is_some())
+    fn scroll_workspace_lines(&mut self, delta: isize, body_h: usize) {
+        match &mut self.workspace_mode {
+            WorkspaceMode::ShellStream => self.scroll_shell_by(delta),
+            WorkspaceMode::Interactive(stack) => {
+                let Some(top) = stack.last_mut() else {
+                    return;
+                };
+                match top {
+                    ViewFrame::FileDiff(s) => {
+                        let (scroll, total) = match s.view_mode {
+                            FileViewMode::Diff => (&mut s.scroll_offset, s.total_lines),
+                            FileViewMode::Editor => {
+                                (&mut s.editor_scroll_offset, s.editor_total_lines)
+                            }
                         };
-                        if let Some(idx) = candidate {
-                            s.selected = idx;
+                        let max_scroll = total.saturating_sub(body_h);
+                        if delta < 0 {
+                            *scroll = scroll.saturating_sub(delta.unsigned_abs());
+                        } else {
+                            *scroll = (*scroll + delta as usize).min(max_scroll);
                         }
                     }
-                }
-                ViewFrame::WorkingChanges(s) => {
-                    let Some(drows) = display_rows else {
-                        return;
-                    };
-                    if drows.is_empty() {
-                        return;
-                    }
-                    s.total_display_rows = drows.len();
-                    let max_scroll = drows.len().saturating_sub(body_h);
-                    s.scroll_offset = compute_target(s.scroll_offset, max_scroll);
-                    let vis_start = s.scroll_offset;
-                    let vis_end = (s.scroll_offset + body_h.saturating_sub(1)).min(drows.len() - 1);
-                    let sel_drow = drows.iter().position(
-                        |r| matches!(r, WorkingChangeDisplayRow::Item(i) if *i == s.selected),
-                    );
-                    if sel_drow.is_none_or(|d| d < vis_start || d > vis_end) {
-                        let pick = if prefer_down || sel_drow.is_none_or(|d| d < vis_start) {
-                            (vis_start..=vis_end).find_map(|d| match drows[d] {
-                                WorkingChangeDisplayRow::Item(i) => Some(i),
-                                WorkingChangeDisplayRow::Header(_, _) => None,
-                            })
-                        } else {
-                            (vis_start..=vis_end).rev().find_map(|d| match drows[d] {
-                                WorkingChangeDisplayRow::Item(i) => Some(i),
-                                WorkingChangeDisplayRow::Header(_, _) => None,
-                            })
-                        };
-                        if let Some(idx) = pick {
-                            s.selected = idx;
-                        }
-                    }
+                    _ => self.move_interactive_selection(delta, body_h),
                 }
             }
-        }
-
-        if let Some((req_id, skip, filter)) = load_more_req
-            && let Some(git) = self.git.clone()
-            && tokio::runtime::Handle::try_current().is_ok()
-        {
-            let tx = self.app_tx.clone();
-            tokio::spawn(async move {
-                let res = git
-                    .list_commits(COMMITS_PAGE_SIZE, skip, filter.as_deref())
-                    .await
-                    .map_err(|e| e.to_string());
-                let _ = tx.send(AppEvent::CommitsLoaded {
-                    request_id: req_id,
-                    append: true,
-                    result: res,
-                });
-            });
         }
     }
 
@@ -2834,14 +2432,6 @@ fn diff_source_for_working_change(c: &WorkingChange) -> DiffSource {
 
 fn rect_contains(rect: Rect, x: u16, y: u16) -> bool {
     x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height
-}
-
-fn step_offset(current: usize, delta: isize, max_scroll: usize) -> usize {
-    if delta < 0 {
-        current.saturating_sub(delta.unsigned_abs())
-    } else {
-        (current + delta as usize).min(max_scroll)
-    }
 }
 
 fn step_index(current: usize, delta: isize, len: usize) -> usize {

@@ -5,10 +5,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{
-    App, CommitFilesState, WorkingChangeDisplayRow, WorkingChangesState,
-    build_working_changes_display_rows, ensure_visible,
-};
+use crate::app::{App, CommitFilesState, WorkingChangesState, ensure_visible};
 use crate::git::WorkingChangeGroup;
 use crate::theme::{LayoutProfile, Palette, truncate_to_width};
 
@@ -26,12 +23,10 @@ pub fn render_working_changes(
     }
 
     if !app.repo_status.in_repo {
-        state.total_display_rows = 0;
         render_center_notice(frame, area, "Not inside a Git repository.", true);
         return;
     }
     if app.repo_status.changes.is_empty() {
-        state.total_display_rows = 0;
         render_center_notice(frame, area, "Working tree is clean.", false);
         return;
     }
@@ -39,12 +34,33 @@ pub fn render_working_changes(
     let changes = &app.repo_status.changes;
     state.selected = state.selected.min(changes.len() - 1);
 
-    let display_rows = build_working_changes_display_rows(&app.repo_status);
-    state.total_display_rows = display_rows.len();
-    let selected_display_row = display_rows
-        .iter()
-        .position(|r| matches!(r, WorkingChangeDisplayRow::Item(i) if *i == state.selected))
-        .unwrap_or(0);
+    // Build visual rows interleaved with section headers so grouping is crystal clear.
+    enum DisplayRow {
+        Header(WorkingChangeGroup, usize),
+        Item(usize),
+    }
+
+    let mut display_rows: Vec<DisplayRow> = Vec::with_capacity(changes.len() + 3);
+    let mut prev_group: Option<WorkingChangeGroup> = None;
+    let mut selected_display_row = 0usize;
+
+    for (idx, item) in changes.iter().enumerate() {
+        if prev_group != Some(item.group) {
+            let count = match item.group {
+                WorkingChangeGroup::Staged => app.repo_status.staged_count,
+                WorkingChangeGroup::Unstaged => {
+                    app.repo_status.unstaged_count + app.repo_status.conflicted_count
+                }
+                WorkingChangeGroup::Untracked => app.repo_status.untracked_count,
+            };
+            display_rows.push(DisplayRow::Header(item.group, count));
+            prev_group = Some(item.group);
+        }
+        if idx == state.selected {
+            selected_display_row = display_rows.len();
+        }
+        display_rows.push(DisplayRow::Item(idx));
+    }
 
     let body_h = area.height as usize;
     ensure_visible(selected_display_row, &mut state.scroll_offset, body_h);
@@ -60,7 +76,7 @@ pub fn render_working_changes(
     {
         let y = area.y + row_offset as u16;
         match drow {
-            WorkingChangeDisplayRow::Header(group, count) => {
+            DisplayRow::Header(group, count) => {
                 let color = match group {
                     WorkingChangeGroup::Staged => Palette::GREEN,
                     WorkingChangeGroup::Unstaged => Palette::YELLOW,
@@ -74,7 +90,7 @@ pub fn render_working_changes(
                     Span::styled(format!("({count})"), Style::default().fg(Palette::MUTED)),
                 ]));
             }
-            WorkingChangeDisplayRow::Item(idx) => {
+            DisplayRow::Item(idx) => {
                 app.layout_rects.list_rows.push((y, *idx));
                 let item = &changes[*idx];
                 let is_sel = *idx == state.selected;
