@@ -95,6 +95,20 @@ install -m 0755 "${TMP_DIR}/gitx" "${INSTALL_DIR}/gitx"
 echo "Installed gitx to ${INSTALL_DIR}/gitx"
 "${INSTALL_DIR}/gitx" --version
 
+if [ -n "${HOME:-}" ]; then
+    CONFIG_FILE="${HOME}/.gitx.config"
+    if [ ! -f "$CONFIG_FILE" ]; then
+        cat <<'EOF' > "$CONFIG_FILE"
+# gitx configuration (~/.gitx.config)
+#
+# Set to true to keep the terminal cursor off the prompt input (useful on mobile
+# terminals like Pixel Terminal to avoid triggering the virtual keyboard).
+hide_prompt_cursor = false
+EOF
+        echo "Created default config at ${CONFIG_FILE}"
+    fi
+fi
+
 case ":${PATH}:" in
     *":${INSTALL_DIR}:"*) ;;
     *)

@@ -1,15 +1,13 @@
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
-use crossterm::execute;
-use crossterm::terminal::{
-    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
-};
+use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use ratatui::Terminal;
 use ratatui::backend::Backend;
+
+use crate::terminal::{disable_tui_modes, enable_tui_modes};
 
 /// Resolves the user's preferred editor (`$VISUAL` -> `$EDITOR` -> safe OS fallback).
 pub fn resolve_editor_command() -> Vec<String> {
@@ -78,9 +76,8 @@ struct TuiRestoreGuard;
 impl TuiRestoreGuard {
     fn suspend() -> Result<Self> {
         let mut out = io::stdout();
-        execute!(out, DisableMouseCapture, LeaveAlternateScreen)?;
+        disable_tui_modes(&mut out)?;
         disable_raw_mode()?;
-        out.flush()?;
         Ok(Self)
     }
 }
@@ -89,8 +86,7 @@ impl Drop for TuiRestoreGuard {
     fn drop(&mut self) {
         let _ = enable_raw_mode();
         let mut out = io::stdout();
-        let _ = execute!(out, EnterAlternateScreen, EnableMouseCapture);
-        let _ = out.flush();
+        let _ = enable_tui_modes(&mut out);
     }
 }
 

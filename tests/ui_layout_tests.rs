@@ -8,6 +8,7 @@ use gitx::app::{
     App, CommandBlock, CommandStatus, FileViewMode, FocusTarget, ViewFrame, WorkspaceMode,
 };
 use gitx::commands::SlashCommandId;
+use gitx::config::{Config, parse_config};
 use gitx::event::AppEvent;
 use gitx::explore::{ExploreFileEntry, ExploreStatus, build_visible_rows, default_expanded_dirs};
 use gitx::git::{
@@ -19,7 +20,7 @@ use gitx::syntax::highlight_code;
 use gitx::theme::Palette;
 use gitx::ui;
 use ratatui::Terminal;
-use ratatui::backend::TestBackend;
+use ratatui::backend::{Backend, TestBackend};
 use ratatui::style::Color;
 use ratatui::text::Line;
 use tokio::sync::mpsc;
@@ -925,4 +926,341 @@ fn explore_collapse_and_expand_all_shortcut_and_button() {
         WorkspaceMode::Interactive(ref s)
             if matches!(s.last(), Some(ViewFrame::Explore(e)) if e.rows.len() == 2)
     ));
+}
+
+#[test]
+fn wheel_scroll_works_anywhere_and_moves_list_viewports_immediately() {
+    let mut app = make_test_app();
+    app.execute_slash_command(SlashCommandId::Explore);
+    let req_id = if let WorkspaceMode::Interactive(ref stack) = app.workspace_mode
+        && let Some(ViewFrame::Explore(e)) = stack.last()
+    {
+        e.request_id
+    } else {
+        0
+    };
+    let entries: Vec<ExploreFileEntry> = (0..40)
+        .map(|i| ExploreFileEntry {
+            rel_path: format!("file_{i:02}.rs"),
+            status: ExploreStatus::Clean,
+            working_group: None,
+        })
+        .collect();
+    app.handle_event(AppEvent::ExploreLoaded {
+        request_id: req_id,
+        result: Ok(entries),
+    });
+
+    let backend = TestBackend::new(60, 14);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+
+    // Wheel scroll down reported at (0, 0) (outside workspace body) still scrolls list viewport immediately
+    app.handle_event(AppEvent::Terminal(CrosstermEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: 0,
+        row: 0,
+        modifiers: KeyModifiers::NONE,
+    })));
+    assert!(matches!(
+        app.workspace_mode,
+        WorkspaceMode::Interactive(ref s)
+            if matches!(s.last(), Some(ViewFrame::Explore(e)) if e.scroll_offset == 3)
+    ));
+
+    // Wheel scroll down over status bar row also scrolls workspace
+    let status_y = app.layout_rects.status_bar.y;
+    app.handle_event(AppEvent::Terminal(CrosstermEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: 5,
+        row: status_y,
+        modifiers: KeyModifiers::NONE,
+    })));
+    assert!(matches!(
+        app.workspace_mode,
+        WorkspaceMode::Interactive(ref s)
+            if matches!(s.last(), Some(ViewFrame::Explore(e)) if e.scroll_offset == 6)
+    ));
+
+    // Open slash menu in prompt -> wheel over open slash menu navigates menu items
+    send_key(&mut app, KeyCode::Char('/'));
+    assert!(app.prompt.is_menu_open());
+    terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+    let menu_rect = app.layout_rects.slash_menu.expect("slash menu rect");
+    app.handle_event(AppEvent::Terminal(CrosstermEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: menu_rect.x + 1,
+        row: menu_rect.y + 1,
+        modifiers: KeyModifiers::NONE,
+    })));
+    assert_eq!(app.prompt.menu_selected, 1);
+}
+
+#[test]
+fn lazy_drag_without_prior_down_and_short_vertical_drag_scroll_workspace() {
+    let mut app = make_test_app();
+    let lines: Vec<Line<'static>> = (1..=50).map(|i| Line::raw(format!("line {i}"))).collect();
+    app.shell.blocks.push(CommandBlock {
+        id: 1,
+        command: "seq 50".into(),
+        lines,
+        status: CommandStatus::Exited(Some(0)),
+    });
+
+    let backend = TestBackend::new(60, 16);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+    let bottom = app.shell.scroll_offset;
+    assert!(bottom > 10);
+
+    // Drag emitted without a preceding Down event lazily initializes drag tracking
+    let ws = app.layout_rects.workspace;
+    app.handle_event(AppEvent::Terminal(CrosstermEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Drag(MouseButton::Left),
+        column: ws.x + 4,
+        row: ws.y + 3,
+        modifiers: KeyModifiers::NONE,
+    })));
+    // 1-row downward finger drag immediately scrolls toward top (no 2-row deadzone)
+    app.handle_event(AppEvent::Terminal(CrosstermEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Drag(MouseButton::Left),
+        column: ws.x + 4,
+        row: ws.y + 4,
+        modifiers: KeyModifiers::NONE,
+    })));
+    app.handle_event(AppEvent::Terminal(CrosstermEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: ws.x + 4,
+        row: ws.y + 4,
+        modifiers: KeyModifiers::NONE,
+    })));
+    assert_eq!(app.shell.scroll_offset, bottom - 1);
+}
+
+#[test]
+fn status_bar_scroll_pills_and_scrollbar_control_scrolling() {
+    let mut app = make_test_app();
+    app.execute_slash_command(SlashCommandId::Explore);
+    let req_id = if let WorkspaceMode::Interactive(ref stack) = app.workspace_mode
+        && let Some(ViewFrame::Explore(e)) = stack.last()
+    {
+        e.request_id
+    } else {
+        0
+    };
+    let entries: Vec<ExploreFileEntry> = (0..60)
+        .map(|i| ExploreFileEntry {
+            rel_path: format!("item_{i:02}.txt"),
+            status: ExploreStatus::Clean,
+            working_group: None,
+        })
+        .collect();
+    app.handle_event(AppEvent::ExploreLoaded {
+        request_id: req_id,
+        result: Ok(entries),
+    });
+
+    // Narrow 42-col screen with overflow should show scrollbar and both ▲ / ▼ pills
+    let backend = TestBackend::new(42, 16);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+    let rendered = buffer_text(&terminal);
+    assert!(rendered.contains("▲"));
+    assert!(rendered.contains("▼"));
+    assert!(rendered.contains("█"));
+
+    let sb = app.layout_rects.scrollbar.expect("scrollbar rect");
+    let down_btn = app
+        .layout_rects
+        .scroll_down_button
+        .expect("scroll down pill");
+    let up_btn = app.layout_rects.scroll_up_button.expect("scroll up pill");
+
+    // Repeated taps on ▼ pill page down without closing the view via double-tap
+    tap_at(&mut app, down_btn.x + 1, down_btn.y);
+    tap_at(&mut app, down_btn.x + 1, down_btn.y);
+    assert!(matches!(
+        app.workspace_mode,
+        WorkspaceMode::Interactive(ref s)
+            if matches!(s.last(), Some(ViewFrame::Explore(e)) if e.scroll_offset >= 8)
+    ));
+
+    // Tapping ▲ pill scrolls back up
+    tap_at(&mut app, up_btn.x + 1, up_btn.y);
+    let after_up = if let WorkspaceMode::Interactive(ref stack) = app.workspace_mode
+        && let Some(ViewFrame::Explore(e)) = stack.last()
+    {
+        e.scroll_offset
+    } else {
+        999
+    };
+    assert!(after_up < 8);
+
+    // Tapping track below thumb pages down, and dragging thumb to bottom hits max scroll
+    terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+    let (_, thumb_end) = app.layout_rects.scroll_thumb_y.expect("thumb coords");
+    let below_thumb_y = thumb_end.min(sb.y + sb.height - 1);
+    tap_at(&mut app, sb.x, below_thumb_y);
+    let after_track = if let WorkspaceMode::Interactive(ref stack) = app.workspace_mode
+        && let Some(ViewFrame::Explore(e)) = stack.last()
+    {
+        e.scroll_offset
+    } else {
+        0
+    };
+    assert!(after_track > after_up);
+
+    app.handle_event(AppEvent::Terminal(CrosstermEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: sb.x,
+        row: sb.y + 1,
+        modifiers: KeyModifiers::NONE,
+    })));
+    app.handle_event(AppEvent::Terminal(CrosstermEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Drag(MouseButton::Left),
+        column: sb.x,
+        row: sb.y + sb.height - 1,
+        modifiers: KeyModifiers::NONE,
+    })));
+    app.handle_event(AppEvent::Terminal(CrosstermEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: sb.x,
+        row: sb.y + sb.height - 1,
+        modifiers: KeyModifiers::NONE,
+    })));
+    let body_h = app.layout_rects.workspace_body.height as usize;
+    let at_bottom = if let WorkspaceMode::Interactive(ref stack) = app.workspace_mode
+        && let Some(ViewFrame::Explore(e)) = stack.last()
+    {
+        e.scroll_offset
+    } else {
+        0
+    };
+    assert_eq!(at_bottom, 60usize.saturating_sub(body_h));
+}
+
+#[test]
+fn alternate_scroll_arrow_keys_while_prompt_focused_scroll_when_applicable() {
+    let mut app = make_test_app();
+    let lines: Vec<Line<'static>> = (1..=40).map(|i| Line::raw(format!("out {i}"))).collect();
+    app.shell.blocks.push(CommandBlock {
+        id: 1,
+        command: "cmd".into(),
+        lines,
+        status: CommandStatus::Exited(Some(0)),
+    });
+    let backend = TestBackend::new(60, 14);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+    let initial = app.shell.scroll_offset;
+
+    // Empty shell history + empty prompt -> Up arrow scrolls shell output
+    assert_eq!(app.focus, FocusTarget::Prompt);
+    send_key(&mut app, KeyCode::Up);
+    assert_eq!(app.shell.scroll_offset, initial - 1);
+
+    // Non-empty shell history still lets Up/Down browse history on ShellStream
+    app.prompt.history.push("git status".into());
+    send_key(&mut app, KeyCode::Up);
+    assert_eq!(app.prompt.text, "git status");
+    app.prompt.clear();
+
+    // Open interactive view, focus prompt -> Up/Down scrolls interactive viewport when prompt empty
+    app.execute_slash_command(SlashCommandId::Explore);
+    let req_id = if let WorkspaceMode::Interactive(ref stack) = app.workspace_mode
+        && let Some(ViewFrame::Explore(e)) = stack.last()
+    {
+        e.request_id
+    } else {
+        0
+    };
+    let entries: Vec<ExploreFileEntry> = (0..30)
+        .map(|i| ExploreFileEntry {
+            rel_path: format!("f{i:02}.rs"),
+            status: ExploreStatus::Clean,
+            working_group: None,
+        })
+        .collect();
+    app.handle_event(AppEvent::ExploreLoaded {
+        request_id: req_id,
+        result: Ok(entries),
+    });
+    terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+    app.focus = FocusTarget::Prompt;
+    send_key(&mut app, KeyCode::Down);
+    send_key(&mut app, KeyCode::Down);
+    assert!(matches!(
+        app.workspace_mode,
+        WorkspaceMode::Interactive(ref s)
+            if matches!(s.last(), Some(ViewFrame::Explore(e)) if e.scroll_offset == 2)
+    ));
+}
+
+#[test]
+fn config_parser_handles_hide_prompt_cursor_comments_bom_and_defaults() {
+    assert!(!Config::default().hide_prompt_cursor);
+
+    let default_template = "\
+# gitx configuration (~/.gitx.config)
+hide_prompt_cursor = false
+";
+    assert!(!parse_config(default_template).hide_prompt_cursor);
+
+    let enabled = "\u{feff}# Mobile setting\nhide-prompt-cursor = \"TRUE\" # inline comment\n";
+    assert!(parse_config(enabled).hide_prompt_cursor);
+
+    let quoted_off = "HIDE_PROMPT_CURSOR = 'off'\n";
+    assert!(!parse_config(quoted_off).hide_prompt_cursor);
+
+    let yes_one = "hide_prompt_cursor = yes\n";
+    assert!(parse_config(yes_one).hide_prompt_cursor);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let missing = tmp.path().join(".gitx.config");
+    assert!(!Config::load_from_path(&missing).hide_prompt_cursor);
+
+    std::fs::write(&missing, "hide_prompt_cursor = true\n").unwrap();
+    assert!(Config::load_from_path(&missing).hide_prompt_cursor);
+}
+
+#[test]
+fn hide_prompt_cursor_keeps_cursor_hidden_and_avoids_prompt_focus() {
+    // Baseline: with default config, cursor is placed inside prompt_text_area when focused.
+    let mut default_app = make_test_app();
+    let mut term_default = Terminal::new(TestBackend::new(60, 16)).unwrap();
+    term_default
+        .draw(|f| ui::render(f, &mut default_app))
+        .unwrap();
+    let pos_default = term_default.backend_mut().get_cursor_position().unwrap();
+    assert_eq!(pos_default.y, default_app.layout_rects.prompt_text_area.y);
+
+    // With hide_prompt_cursor = true, initial focus starts on Workspace and cursor stays at (0, 0).
+    let mut app = make_test_app().with_config(Config {
+        hide_prompt_cursor: true,
+    });
+    assert_eq!(app.focus, FocusTarget::Workspace);
+
+    let mut terminal = Terminal::new(TestBackend::new(60, 16)).unwrap();
+    terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+    assert_eq!(
+        terminal.backend_mut().get_cursor_position().unwrap(),
+        (0, 0).into()
+    );
+
+    // Even when tapping [ / ] opens the prompt slash menu, set_cursor_position is NOT called.
+    let menu_btn = app.layout_rects.menu_button.expect("menu button");
+    tap_at(&mut app, menu_btn.x + 1, menu_btn.y);
+    assert_eq!(app.focus, FocusTarget::Prompt);
+    assert!(app.prompt.is_menu_open());
+    terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+    assert_eq!(
+        terminal.backend_mut().get_cursor_position().unwrap(),
+        (0, 0).into()
+    );
+
+    // Navigating back from an interactive view keeps focus on Workspace instead of Prompt.
+    app.execute_slash_command(SlashCommandId::Changes);
+    app.navigate_back();
+    assert!(matches!(app.workspace_mode, WorkspaceMode::ShellStream));
+    assert_eq!(app.focus, FocusTarget::Workspace);
 }
