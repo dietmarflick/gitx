@@ -4,6 +4,33 @@ A lightweight, responsive, cross-platform terminal Git UI written in Rust, inspi
 
 Designed to work seamlessly across **Linux**, **Windows 10+**, and **macOS**—from narrow mobile phone terminals (40–60 columns with virtual keyboard resize handling and touch gestures) up to wide desktop monitors.
 
+![gitx screenshot](screenshot.png)
+
+## Installation
+
+### Linux (x64 & arm64)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/dietmarflick/gitx/main/install.sh | sh
+```
+
+### Windows (x64 & arm64, PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/dietmarflick/gitx/main/install.ps1 | iex
+```
+
+Optional environment variable overrides:
+- `GITX_VERSION` — install a specific release tag (default: `latest`, e.g. `v0.1.0`)
+- `GITX_INSTALL_DIR` — override target bin directory (defaults to `$PREFIX/bin` on Termux or `~/.local/bin` on Linux, and `%LOCALAPPDATA%\Programs\gitx\bin` on Windows)
+
+Run `gitx` in any repository:
+
+```sh
+gitx
+gitx -C /path/to/repo
+```
+
 ## Features
 
 - **Responsive Layout & Live Resize**: Adapts automatically across compact mobile (`< 60` cols), medium (`60–109` cols), wide desktop (`≥ 110` cols), and low-height (`< 14` rows, e.g. on-screen keyboard open) viewports.
@@ -63,24 +90,6 @@ Type `/` in the prompt (or tap the **` / `** pill at the bottom-right) to open a
 - **Second Tap / Double-Tap on a file row**: Open the file.
 - **Double-Tap** (in file viewer or empty space) or **Swipe Right**: Navigate back one screen.
 - **Scroll Wheel / Vertical Drag**: Scroll shell output, lists, and file views smoothly.
-
-## Installation
-
-### Linux (x64 & arm64)
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/dietmarflick/gitx/main/install.sh | sh
-```
-
-### Windows (x64 & arm64, PowerShell)
-
-```powershell
-irm https://raw.githubusercontent.com/dietmarflick/gitx/main/install.ps1 | iex
-```
-
-Optional environment variable overrides:
-- `GITX_VERSION` — install a specific release tag (default: `latest`, e.g. `v0.1.0`)
-- `GITX_INSTALL_DIR` — override target bin directory (defaults to `$PREFIX/bin` on Termux or `~/.local/bin` on Linux, and `%LOCALAPPDATA%\Programs\gitx\bin` on Windows)
 
 ## Requirements & Building from Source
 
