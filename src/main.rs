@@ -48,18 +48,30 @@ struct Cli {
     /// Launch the default web browser when starting with --web/-w
     #[arg(short = 'l', long = "launch")]
     launch: bool,
+
+    /// Disable token authentication for the web UI (still loopback-only)
+    #[arg(short = 'n', long = "no-auth")]
+    no_auth: bool,
 }
 
 fn expand_combined_web_flags(args: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut out = Vec::new();
     for arg in args {
-        match arg.as_str() {
-            "-wl" | "-lw" => {
-                // Place `-l` first so `-wl 9000` still binds `9000` as `-w`'s port.
-                out.push("-l".to_string());
-                out.push("-w".to_string());
+        if let Some(chars) = arg.strip_prefix('-')
+            && !chars.starts_with('-')
+            && chars.len() >= 2
+            && chars.contains('w')
+            && chars.chars().all(|c| matches!(c, 'w' | 'l' | 'n'))
+        {
+            // Place `-l`/`-n` before `-w` so `-wln 9000` still binds `9000` as `-w`'s port.
+            for c in chars.chars() {
+                if c != 'w' {
+                    out.push(format!("-{c}"));
+                }
             }
-            _ => out.push(arg),
+            out.push("-w".to_string());
+        } else {
+            out.push(arg);
         }
     }
     out
@@ -125,10 +137,14 @@ async fn main() -> Result<()> {
     let git = GitService::discover(&cwd).await.ok().flatten();
 
     if let Some(port) = cli.web {
-        let mut handle = gitx::web::start_server(cwd, git, port).await?;
+        let mut handle = gitx::web::start_server(cwd, git, port, !cli.no_auth).await?;
         println!("gitx web UI:");
         println!("{}", handle.url());
-        println!("Listening on 127.0.0.1 only (press Ctrl+C to stop)");
+        if cli.no_auth {
+            println!("Listening on 127.0.0.1 only, auth disabled (press Ctrl+C to stop)");
+        } else {
+            println!("Listening on 127.0.0.1 only (press Ctrl+C to stop)");
+        }
         if cli.launch
             && let Err(err) = open_default_browser(handle.url())
         {

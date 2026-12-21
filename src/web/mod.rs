@@ -34,6 +34,7 @@ pub struct WebState {
     pub cwd: PathBuf,
     pub git: Option<GitService>,
     pub token: String,
+    pub auth_enabled: bool,
     pub changes_tx: broadcast::Sender<()>,
 }
 
@@ -102,7 +103,7 @@ async fn token_login_handler(State(state): State<WebState>, Path(tok): Path<Stri
 }
 
 fn redirect_with_auth_cookie(token: &str) -> Response {
-    let cookie = format!("{TOKEN_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Strict");
+    let cookie = format!("{TOKEN_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax");
     let mut resp = Redirect::to("/").into_response();
     if let Ok(val) = HeaderValue::from_str(&cookie) {
         resp.headers_mut().append(header::SET_COOKIE, val);
@@ -117,6 +118,15 @@ async fn index_handler(
     headers: HeaderMap,
     Query(q): Query<IndexQuery>,
 ) -> Response {
+    if !state.auth_enabled {
+        return (
+            StatusCode::OK,
+            [(header::CACHE_CONTROL, "no-store")],
+            Html(assets::INDEX_HTML),
+        )
+            .into_response();
+    }
+
     if let Some(tok) = q.t.as_deref() {
         if constant_time_eq(tok, &state.token) {
             return redirect_with_auth_cookie(&state.token);
@@ -143,7 +153,7 @@ fn unauthorized_html() -> Response {
         StatusCode::UNAUTHORIZED,
         [(header::CACHE_CONTROL, "no-store")],
         Html(
-            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>gitx – Unauthorized</title><style>body{font-family:system-ui,sans-serif;background:#0f1117;color:#e6edf3;display:grid;place-items:center;min-height:100dvh;margin:0;padding:1.5rem}.card{max-width:460px;background:#161b22;border:1px solid #30363d;border-radius:12px;padding:1.5rem}h1{margin:0 0 .5rem;font-size:1.25rem}p{margin:0;color:#8b949e;line-height:1.5}</style></head><body><div class=\"card\"><h1>Authentication required</h1><p>Open the full URL printed by <code>gitx</code> (ending in <code>/t/...</code>) to start a session.</p></div></body></html>",
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>gitx – Sign in</title><style>body{font-family:system-ui,sans-serif;background:#0f1117;color:#e6edf3;display:grid;place-items:center;min-height:100dvh;margin:0;padding:1.5rem}.card{width:100%;max-width:380px;background:#161b22;border:1px solid #30363d;border-radius:12px;padding:1.5rem;box-sizing:border-box}h1{margin:0 0 .5rem;font-size:1.25rem}p{margin:0 0 1.25rem;color:#8b949e;line-height:1.5;font-size:.95rem}form{display:flex;gap:.5rem}input{flex:1;min-width:0;font-family:ui-monospace,monospace;font-size:1.15rem;letter-spacing:.2em;text-align:center;padding:.65rem .75rem;border-radius:8px;border:1px solid #30363d;background:#0d1117;color:#e6edf3;outline:none}input:focus{border-color:#58a6ff}button{padding:.65rem 1.1rem;border-radius:8px;border:none;background:#238636;color:#fff;font-size:.95rem;font-weight:600;cursor:pointer}button:hover{background:#2ea043}</style></head><body><div class=\"card\"><h1>Authentication required</h1><p>Enter the 4-character token printed by <code>gitx</code> (after <code>/t/</code>), or open the full URL.</p><form action=\"/\" method=\"get\"><input type=\"text\" name=\"t\" placeholder=\"code\" maxlength=\"16\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" autofocus required><button type=\"submit\">Open</button></form></div></body></html>",
         ),
     )
         .into_response()
@@ -154,6 +164,7 @@ async fn asset_handler(Path(path): Path<String>) -> Response {
 }
 
 pub fn build_router(state: WebState) -> Router {
+    let auth_state = state.auth_enabled.then(|| state.token.clone());
     let api_router = Router::new()
         .route("/status", get(api::get_status))
         .route("/changes", get(api::get_changes))
@@ -166,7 +177,7 @@ pub fn build_router(state: WebState) -> Router {
         .route("/config", get(api::get_config).post(api::update_config))
         .route("/events", get(api::get_events))
         .route_layer(middleware::from_fn_with_state(
-            state.token.clone(),
+            auth_state,
             require_auth_middleware,
         ));
 
@@ -183,6 +194,7 @@ pub async fn start_server(
     cwd: PathBuf,
     git: Option<GitService>,
     port: u16,
+    auth_enabled: bool,
 ) -> Result<ServerHandle> {
     let bind_addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = TcpListener::bind(bind_addr).await.map_err(|err| {
@@ -224,10 +236,15 @@ pub async fn start_server(
         cwd,
         git,
         token: token.clone(),
+        auth_enabled,
         changes_tx,
     };
     let app = build_router(state);
-    let url = format!("http://{addr}/t/{token}");
+    let url = if auth_enabled {
+        format!("http://{addr}/t/{token}")
+    } else {
+        format!("http://{addr}/")
+    };
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let task = tokio::spawn(async move {

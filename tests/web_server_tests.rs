@@ -135,7 +135,7 @@ fn config_parses_clamps_and_saves_font_size() {
 async fn web_server_enforces_auth_host_origin_and_serves_api() {
     let dir = init_temp_repo();
     let git = GitService::discover(dir.path()).await.unwrap();
-    let mut handle = start_server(dir.path().to_path_buf(), git, 0)
+    let mut handle = start_server(dir.path().to_path_buf(), git, 0, true)
         .await
         .expect("start server");
     let addr = handle.addr;
@@ -168,7 +168,7 @@ async fn web_server_enforces_auth_host_origin_and_serves_api() {
     assert_eq!(status_code(&r_legacy), 303);
     let set_cookie = header_value(&r, "set-cookie").expect("set-cookie header");
     assert!(set_cookie.contains("HttpOnly"));
-    assert!(set_cookie.contains("SameSite=Strict"));
+    assert!(set_cookie.contains("SameSite=Lax"));
     let cookie = set_cookie.split(';').next().unwrap();
 
     // Index & bundled JS served with cookie
@@ -229,10 +229,34 @@ async fn web_server_enforces_auth_host_origin_and_serves_api() {
     assert_eq!(status_code(&r), 400);
 
     // Port already in use returns clear error
-    let err = start_server(dir.path().to_path_buf(), None, addr.port())
+    let err = start_server(dir.path().to_path_buf(), None, addr.port(), true)
         .await
         .expect_err("should fail on port in use");
     assert!(err.to_string().contains("already in use"));
+
+    handle.stop();
+}
+
+#[tokio::test]
+async fn web_server_without_auth_allows_direct_access() {
+    let dir = init_temp_repo();
+    let git = GitService::discover(dir.path()).await.unwrap();
+    let mut handle = start_server(dir.path().to_path_buf(), git, 0, false)
+        .await
+        .expect("start server without auth");
+    let addr = handle.addr;
+    let host = addr.to_string();
+    assert_eq!(handle.url, format!("http://{addr}/"));
+
+    let r = raw_http_get(addr, "/", &host, &[]).await;
+    assert_eq!(status_code(&r), 200);
+    let r = raw_http_get(addr, "/api/status", &host, &[]).await;
+    assert_eq!(status_code(&r), 200);
+    assert!(r.contains("\"in_repo\":true"));
+
+    // Foreign Host is still rejected even with auth disabled.
+    let r = raw_http_get(addr, "/", "evil.example:8787", &[]).await;
+    assert_eq!(status_code(&r), 403);
 
     handle.stop();
 }

@@ -203,16 +203,18 @@ pub async fn security_middleware(req: Request, next: Next) -> Response {
     resp
 }
 
-/// Middleware requiring a valid `gitx_token` cookie on `/api/*` routes.
+/// Middleware requiring a valid `gitx_token` cookie on `/api/*` routes when auth is enabled.
 pub async fn require_auth_middleware(
-    State(expected_token): State<String>,
+    State(expected_token): State<Option<String>>,
     req: Request,
     next: Next,
 ) -> Response {
-    let valid = extract_cookie_token(req.headers())
-        .is_some_and(|tok| constant_time_eq(tok, &expected_token));
-    if !valid {
-        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    if let Some(token) = expected_token.as_deref() {
+        let valid =
+            extract_cookie_token(req.headers()).is_some_and(|tok| constant_time_eq(tok, token));
+        if !valid {
+            return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+        }
     }
 
     let mut resp = next.run(req).await;
