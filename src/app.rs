@@ -424,6 +424,7 @@ pub struct App {
     pub viewport_height: u16,
     pub status_message: Option<String>,
     pub app_tx: mpsc::UnboundedSender<AppEvent>,
+    pub web_server: Option<crate::web::ServerHandle>,
 
     next_request_id: u64,
     refresh_in_flight: bool,
@@ -457,6 +458,7 @@ impl App {
             viewport_height: 24,
             status_message: None,
             app_tx,
+            web_server: None,
             next_request_id: 1,
             refresh_in_flight: false,
             refresh_pending: false,
@@ -575,6 +577,24 @@ impl App {
                     self.shell.cancel_tx = None;
                 }
                 self.trigger_live_refresh();
+            }
+            AppEvent::WebServerStarted(handle) => {
+                let url = handle.url().to_string();
+                let addr = handle.addr;
+                self.web_server = Some(*handle);
+                self.push_info_block(
+                    "/web".to_string(),
+                    vec![
+                        Line::raw(format!("gitx web UI: {url}")),
+                        Line::raw(format!(
+                            "Listening on {addr} (loopback only, read-only). Stops on /quit."
+                        )),
+                    ],
+                    0,
+                );
+            }
+            AppEvent::WebServerFailed(err) => {
+                self.push_info_block("/web".to_string(), vec![ansi_line_to_owned(&err, true)], 1);
             }
             AppEvent::Tick => {
                 if self.is_busy() {
@@ -1260,6 +1280,24 @@ impl App {
             return;
         }
 
+        // Support `/web <port>` with an optional port argument.
+        if let Some(rest) = raw.trim().strip_prefix("/web")
+            && rest.starts_with(char::is_whitespace)
+        {
+            let arg = rest.trim();
+            match arg.parse::<u16>() {
+                Ok(port) => self.start_web_server(port),
+                Err(_) => {
+                    let msg = format!(
+                        "Invalid port '{arg}'. Usage: /web [port] (default: {})",
+                        crate::web::DEFAULT_PORT
+                    );
+                    self.push_info_block(raw, vec![Line::raw(msg)], 1);
+                }
+            }
+            return;
+        }
+
         if raw.starts_with('/') {
             let matches = filter_commands(&raw);
             if matches.len() == 1 {
@@ -1337,6 +1375,7 @@ impl App {
             SlashCommandId::Tree => self.open_tree(),
             SlashCommandId::Changes => self.open_changes(),
             SlashCommandId::Explore => self.open_explore(),
+            SlashCommandId::Web => self.start_web_server(crate::web::DEFAULT_PORT),
             SlashCommandId::Clear => {
                 self.shell.blocks.clear();
                 self.shell.show_logo = false;
@@ -1351,7 +1390,7 @@ impl App {
                 self.shell.next_block_id += 1;
                 let help_lines = vec![
                     Line::raw(
-                        "Slash commands: /commits, /tree, /changes, /explore, /clear, /help, /quit",
+                        "Slash commands: /commits, /tree, /changes, /explore, /web [port], /clear, /help, /quit",
                     ),
                     Line::raw(
                         "Navigation:     Up/Down move | Enter open | Left/Right fold | c fold all | Esc back",
@@ -1373,9 +1412,56 @@ impl App {
                 self.shell.auto_follow = true;
             }
             SlashCommandId::Quit => {
+                if let Some(mut handle) = self.web_server.take() {
+                    handle.stop();
+                }
                 self.should_quit = true;
             }
         }
+    }
+
+    fn push_info_block(&mut self, command: String, lines: Vec<Line<'static>>, exit_code: i32) {
+        let id = self.shell.next_block_id;
+        self.shell.next_block_id += 1;
+        self.shell.blocks.push(CommandBlock {
+            id,
+            command,
+            lines,
+            status: CommandStatus::Exited(Some(exit_code)),
+        });
+        self.shell.revision = self.shell.revision.wrapping_add(1);
+        self.workspace_mode = WorkspaceMode::ShellStream;
+        self.focus = FocusTarget::Prompt;
+        self.shell.auto_follow = true;
+    }
+
+    fn start_web_server(&mut self, port: u16) {
+        if let Some(handle) = &self.web_server {
+            let url = handle.url().to_string();
+            let addr = handle.addr;
+            self.push_info_block(
+                "/web".to_string(),
+                vec![
+                    Line::raw(format!("gitx web UI already running: {url}")),
+                    Line::raw(format!("Listening on {addr} (loopback only, read-only).")),
+                ],
+                0,
+            );
+            return;
+        }
+        let cwd = self.cwd.clone();
+        let git = self.git.clone();
+        let tx = self.app_tx.clone();
+        tokio::spawn(async move {
+            match crate::web::start_server(cwd, git, port).await {
+                Ok(handle) => {
+                    let _ = tx.send(AppEvent::WebServerStarted(Box::new(handle)));
+                }
+                Err(err) => {
+                    let _ = tx.send(AppEvent::WebServerFailed(err.to_string()));
+                }
+            }
+        });
     }
 
     fn open_commits(&mut self, file_filter: Option<String>) {

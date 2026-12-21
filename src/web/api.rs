@@ -1,0 +1,310 @@
+use std::collections::HashSet;
+use std::convert::Infallible;
+use std::time::Duration;
+
+use axum::Json;
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::sse::{Event, KeepAlive, Sse};
+use serde::{Deserialize, Serialize};
+use tokio_stream::StreamExt;
+use tokio_stream::wrappers::BroadcastStream;
+
+use crate::config::GitxConfig;
+use crate::explore::{ExploreFileEntry, compute_display_prefix, load_explore_entries};
+use crate::git::{
+    CommitEntry, CommitFileChange, DiffDocument, DiffSource, EditorFileDocument, RepoStatus,
+    TreeRow, WorkingChange, WorkingChangeGroup, load_local_editor_file,
+};
+
+use super::WebState;
+use super::security::{is_valid_oid, resolve_safe_repo_path, validate_rel_path};
+
+fn repo_not_found_status(state: &WebState) -> RepoStatus {
+    let name = state
+        .cwd
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| state.cwd.display().to_string());
+    RepoStatus::not_a_repo(name)
+}
+
+pub async fn get_status(State(state): State<WebState>) -> Json<RepoStatus> {
+    let status = match &state.git {
+        Some(svc) => svc
+            .status()
+            .await
+            .unwrap_or_else(|_| RepoStatus::not_a_repo(svc.repo_name())),
+        None => repo_not_found_status(&state),
+    };
+    Json(status)
+}
+
+#[derive(Debug, Serialize)]
+pub struct ChangesResponse {
+    pub in_repo: bool,
+    pub repo_name: String,
+    pub staged: Vec<WorkingChange>,
+    pub unstaged: Vec<WorkingChange>,
+    pub untracked: Vec<WorkingChange>,
+}
+
+pub async fn get_changes(State(state): State<WebState>) -> Json<ChangesResponse> {
+    let status = match &state.git {
+        Some(svc) => svc
+            .status()
+            .await
+            .unwrap_or_else(|_| RepoStatus::not_a_repo(svc.repo_name())),
+        None => repo_not_found_status(&state),
+    };
+    let mut staged = Vec::new();
+    let mut unstaged = Vec::new();
+    let mut untracked = Vec::new();
+    for ch in status.changes {
+        match ch.group {
+            WorkingChangeGroup::Staged => staged.push(ch),
+            WorkingChangeGroup::Unstaged => unstaged.push(ch),
+            WorkingChangeGroup::Untracked => untracked.push(ch),
+        }
+    }
+    Json(ChangesResponse {
+        in_repo: status.in_repo,
+        repo_name: status.repo_name,
+        staged,
+        unstaged,
+        untracked,
+    })
+}
+
+#[derive(Debug, Serialize)]
+pub struct ExploreResponse {
+    pub in_repo: bool,
+    pub display_prefix: Option<String>,
+    pub entries: Vec<ExploreFileEntry>,
+}
+
+pub async fn get_explore(
+    State(state): State<WebState>,
+) -> Result<Json<ExploreResponse>, (StatusCode, String)> {
+    let changes = match &state.git {
+        Some(svc) => svc.status().await.map(|s| s.changes).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let entries = load_explore_entries(&state.cwd, state.git.as_ref(), &changes)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let display_prefix = compute_display_prefix(&state.cwd, state.git.as_ref());
+    Ok(Json(ExploreResponse {
+        in_repo: state.git.is_some(),
+        display_prefix,
+        entries,
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CommitsQuery {
+    pub skip: Option<usize>,
+    pub limit: Option<usize>,
+    pub file: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CommitsResponse {
+    pub commits: Vec<CommitEntry>,
+    pub has_more: bool,
+}
+
+pub async fn get_commits(
+    State(state): State<WebState>,
+    Query(q): Query<CommitsQuery>,
+) -> Result<Json<CommitsResponse>, (StatusCode, String)> {
+    let Some(svc) = &state.git else {
+        return Ok(Json(CommitsResponse {
+            commits: Vec::new(),
+            has_more: false,
+        }));
+    };
+    let limit = q.limit.unwrap_or(50).clamp(1, 200);
+    let skip = q.skip.unwrap_or(0);
+    let file_filter = match q.file.as_deref() {
+        Some(f) if !f.is_empty() => {
+            Some(validate_rel_path(f).map_err(|code| (code, "Invalid file path".to_string()))?)
+        }
+        _ => None,
+    };
+
+    let mut commits = svc
+        .list_commits(limit + 1, skip, file_filter.as_deref())
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let has_more = commits.len() > limit;
+    if has_more {
+        commits.truncate(limit);
+    }
+    Ok(Json(CommitsResponse { commits, has_more }))
+}
+
+pub async fn get_commit_files(
+    State(state): State<WebState>,
+    Path(oid): Path<String>,
+) -> Result<Json<Vec<CommitFileChange>>, (StatusCode, String)> {
+    if !is_valid_oid(&oid) {
+        return Err((StatusCode::BAD_REQUEST, "Invalid commit id".to_string()));
+    }
+    let Some(svc) = &state.git else {
+        return Err((StatusCode::BAD_REQUEST, "Not a git repository".to_string()));
+    };
+    let files = svc
+        .commit_files(&oid)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(files))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TreeQuery {
+    pub limit: Option<usize>,
+}
+
+pub async fn get_tree(
+    State(state): State<WebState>,
+    Query(q): Query<TreeQuery>,
+) -> Result<Json<Vec<TreeRow>>, (StatusCode, String)> {
+    let Some(svc) = &state.git else {
+        return Ok(Json(Vec::new()));
+    };
+    let limit = q.limit.unwrap_or(150).clamp(1, 500);
+    let rows = svc
+        .list_tree(limit)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(rows))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DiffQuery {
+    pub source: String,
+    pub path: String,
+    pub oid: Option<String>,
+}
+
+fn parse_diff_source(q: &DiffQuery) -> Result<DiffSource, (StatusCode, String)> {
+    let clean_path =
+        validate_rel_path(&q.path).map_err(|code| (code, "Invalid path".to_string()))?;
+    match q.source.as_str() {
+        "staged" => Ok(DiffSource::WorkingStaged { path: clean_path }),
+        "unstaged" => Ok(DiffSource::WorkingUnstaged { path: clean_path }),
+        "untracked" => Ok(DiffSource::WorkingUntracked { path: clean_path }),
+        "working" => Ok(DiffSource::WorkingFile { path: clean_path }),
+        "commit" => {
+            let oid = q
+                .oid
+                .as_deref()
+                .ok_or((StatusCode::BAD_REQUEST, "Missing oid".to_string()))?;
+            if !is_valid_oid(oid) {
+                return Err((StatusCode::BAD_REQUEST, "Invalid oid".to_string()));
+            }
+            Ok(DiffSource::CommitFile {
+                oid: oid.to_string(),
+                path: clean_path,
+            })
+        }
+        _ => Err((StatusCode::BAD_REQUEST, "Invalid diff source".to_string())),
+    }
+}
+
+pub async fn get_diff(
+    State(state): State<WebState>,
+    Query(q): Query<DiffQuery>,
+) -> Result<Json<DiffDocument>, (StatusCode, String)> {
+    let Some(svc) = &state.git else {
+        return Err((StatusCode::BAD_REQUEST, "Not a git repository".to_string()));
+    };
+    let source = parse_diff_source(&q)?;
+    if matches!(
+        source,
+        DiffSource::WorkingUntracked { .. }
+            | DiffSource::WorkingUnstaged { .. }
+            | DiffSource::WorkingFile { .. }
+    ) {
+        // Guard against symlink escapes if the file exists in the working tree.
+        match resolve_safe_repo_path(svc.repo_root(), source.path()) {
+            Ok(_) | Err(StatusCode::NOT_FOUND) => {}
+            Err(code) => return Err((code, "Access denied".to_string())),
+        }
+    }
+    let doc = svc
+        .load_diff(&source)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(doc))
+}
+
+pub async fn get_file(
+    State(state): State<WebState>,
+    Query(q): Query<DiffQuery>,
+) -> Result<Json<EditorFileDocument>, (StatusCode, String)> {
+    let clean_path =
+        validate_rel_path(&q.path).map_err(|code| (code, "Invalid path".to_string()))?;
+
+    if q.source == "local" || state.git.is_none() {
+        resolve_safe_repo_path(&state.cwd, &clean_path)
+            .map_err(|code| (code, "Access denied".to_string()))?;
+        let doc = load_local_editor_file(&state.cwd, &clean_path)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        return Ok(Json(doc));
+    }
+
+    let svc = state.git.as_ref().unwrap();
+    let source = parse_diff_source(&q)?;
+    if matches!(
+        source,
+        DiffSource::WorkingUntracked { .. }
+            | DiffSource::WorkingUnstaged { .. }
+            | DiffSource::WorkingFile { .. }
+    ) {
+        match resolve_safe_repo_path(svc.repo_root(), source.path()) {
+            Ok(_) | Err(StatusCode::NOT_FOUND) => {}
+            Err(code) => return Err((code, "Access denied".to_string())),
+        }
+    }
+
+    let added_lines = match svc.load_diff(&source).await {
+        Ok(d) => d.added_line_numbers(),
+        Err(_) => HashSet::new(),
+    };
+    let doc = svc
+        .load_editor_file(&source, added_lines)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(doc))
+}
+
+pub async fn get_config() -> Json<GitxConfig> {
+    Json(GitxConfig::load())
+}
+
+pub async fn update_config(
+    Json(mut cfg): Json<GitxConfig>,
+) -> Result<Json<GitxConfig>, (StatusCode, String)> {
+    cfg.font_size = GitxConfig::clamp_font_size(cfg.font_size);
+    cfg.save()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(cfg))
+}
+
+pub async fn get_events(
+    State(state): State<WebState>,
+) -> Sse<impl futures::Stream<Item = Result<Event, Infallible>>> {
+    let rx = state.changes_tx.subscribe();
+    let stream = BroadcastStream::new(rx).filter_map(|item| match item {
+        Ok(()) => Some(Ok(Event::default().event("repo_changed").data("1"))),
+        Err(_) => None,
+    });
+    Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(20))
+            .text("ping"),
+    )
+}

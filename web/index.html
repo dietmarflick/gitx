@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>gitx</title>
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="btn-mobile-back" class="icon-btn mobile-back" type="button" aria-label="Back" hidden>
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+        </button>
+        <span class="brand">
+          <svg class="brand-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/></svg>
+          <span id="repo-name" class="repo-name">gitx</span>
+        </span>
+        <span id="branch-pill" class="branch-pill" title="Current branch">—</span>
+        <div id="status-chips" class="status-chips" aria-label="Repository status"></div>
+      </div>
+      <div class="topbar-right">
+        <span id="live-indicator" class="live-indicator" title="Live watch status">
+          <span class="live-dot"></span>
+          <span class="live-label">live</span>
+        </span>
+        <button id="btn-font" class="icon-btn" type="button" title="Font size settings" aria-label="Font size settings" style="font-weight:600;font-size:13px">Aa</button>
+        <button id="btn-theme" class="icon-btn" type="button" title="Toggle theme" aria-label="Toggle theme">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/></svg>
+        </button>
+        <button id="btn-palette" class="palette-trigger" type="button" title="Command palette (/ or Ctrl+K)">
+          <span class="slash-badge">/</span>
+          <span class="palette-hint">Commands</span>
+          <kbd class="kbd-hint">Ctrl K</kbd>
+        </button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <nav class="rail" aria-label="Views">
+        <button class="nav-item" data-view="explore" type="button" title="Explore (/explore)">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>
+          <span class="nav-label">Explore</span>
+        </button>
+        <button class="nav-item" data-view="changes" type="button" title="Changes (/changes)">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18M5 12h14"/><rect x="3" y="3" width="18" height="18" rx="3"/></svg>
+          <span class="nav-label">Changes</span>
+          <span id="badge-changes" class="nav-badge" hidden>0</span>
+        </button>
+        <button class="nav-item" data-view="commits" type="button" title="Commits (/commits)">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M3 12h6m6 0h6"/></svg>
+          <span class="nav-label">Commits</span>
+        </button>
+        <button class="nav-item" data-view="tree" type="button" title="Graph (/tree)">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 8.5c0 4-12 2-12 7"/></svg>
+          <span class="nav-label">Graph</span>
+        </button>
+        <div class="rail-spacer"></div>
+        <button id="btn-help" class="nav-item" type="button" title="Help (/help)">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3m.08 4h.01"/></svg>
+          <span class="nav-label">Help</span>
+        </button>
+      </nav>
+
+      <main id="list-pane" class="pane list-pane" aria-label="List"></main>
+
+      <div id="splitter" class="splitter" role="separator" aria-orientation="vertical" aria-label="Resize panes" tabindex="0"></div>
+
+      <section id="detail-pane" class="pane detail-pane" aria-label="Detail"></section>
+    </div>
+
+    <nav class="bottom-tabs" aria-label="Navigation">
+      <button class="tab-item" data-view="explore" type="button">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>
+        <span>Explore</span>
+      </button>
+      <button class="tab-item" data-view="changes" type="button">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18M5 12h14"/><rect x="3" y="3" width="18" height="18" rx="3"/></svg>
+        <span>Changes</span>
+      </button>
+      <button class="tab-item" data-view="commits" type="button">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M3 12h6m6 0h6"/></svg>
+        <span>Commits</span>
+      </button>
+      <button class="tab-item" data-view="tree" type="button">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 8.5c0 4-12 2-12 7"/></svg>
+        <span>Graph</span>
+      </button>
+    </nav>
+  </div>
+
+  <div id="palette-backdrop" class="modal-backdrop" hidden>
+    <div class="palette" role="dialog" aria-modal="true" aria-label="Command palette">
+      <div class="palette-input-wrap">
+        <span class="palette-slash">/</span>
+        <input id="palette-input" class="palette-input" type="text" placeholder="Type a command…" autocomplete="off" spellcheck="false">
+        <button id="palette-close" class="pill-btn" type="button">Esc</button>
+      </div>
+      <div id="palette-list" class="palette-list" role="listbox"></div>
+    </div>
+  </div>
+
+  <div id="help-backdrop" class="modal-backdrop" hidden>
+    <div class="help-dialog" role="dialog" aria-modal="true" aria-label="Shortcuts and help">
+      <div class="help-header">
+        <h2>Shortcuts &amp; Info</h2>
+        <button id="help-close" class="pill-btn" type="button">Esc</button>
+      </div>
+      <div class="help-body">
+        <div class="setting-row">
+          <label for="font-size-range" class="setting-label">Font size</label>
+          <div class="setting-controls">
+            <button id="btn-font-dec" class="pill-btn" type="button" aria-label="Decrease font size">A−</button>
+            <input id="font-size-range" type="range" min="10" max="28" step="1" value="14">
+            <button id="btn-font-inc" class="pill-btn" type="button" aria-label="Increase font size">A+</button>
+            <span id="font-size-value" class="font-size-value">14px</span>
+            <button id="btn-font-reset" class="pill-btn" type="button">Reset</button>
+          </div>
+        </div>
+        <p class="help-note">Saved in <code>~/.gitx.conf</code>. Read-only web UI; shell terminal and external editor are disabled for security.</p>
+        <div class="help-grid">
+          <kbd>/</kbd><span>or <kbd>Ctrl+K</kbd> — Open command palette</span>
+          <kbd>1–4</kbd><span>Switch view (Explore, Changes, Commits, Graph)</span>
+          <kbd>f</kbd><span>Focus filter (<kbd>↑/↓</kbd> pick, <kbd>Enter</kbd> open, <kbd>Esc</kbd> clear)</span>
+          <kbd>Tab</kbd><span>Switch focus between list and detail pane</span>
+          <kbd>j</kbd><span>/ <kbd>k</kbd> / <kbd>↑/↓</kbd> — Move selection or scroll detail</span>
+          <kbd>g</kbd><span>/ <kbd>G</kbd> / <kbd>Home/End</kbd> — Jump to first / last item</span>
+          <kbd>PgUp/Dn</kbd><span>Scroll detail viewer by page</span>
+          <kbd>Enter</kbd><span>Open selected item</span>
+          <kbd>h</kbd><span>/ <kbd>l</kbd> / <kbd>←/→</kbd> — Collapse / expand folder in Explore</span>
+          <kbd>c</kbd><span>Collapse / expand all folders in Explore</span>
+          <kbd>Esc</kbd><span>/ <kbd>Backspace</kbd> — Go back / close modal</span>
+          <kbd>v</kbd><span>Toggle Diff / File view</span>
+          <kbd>w</kbd><span>Toggle soft-wrap in viewer</span>
+          <kbd>t</kbd><span>Toggle dark / light theme</span>
+          <kbd>?</kbd><span>Show this help dialog</span>
+          <span>Touch</span><span>Swipe right to go back on mobile</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/assets/app.js"></script>
+</body>
+</html>

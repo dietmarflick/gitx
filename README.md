@@ -29,6 +29,8 @@ Run `gitx` in any repository:
 ```sh
 gitx
 gitx -C /path/to/repo
+gitx --web          # start read-only browser UI on http://127.0.0.1:8787
+gitx --web 9000     # custom port
 ```
 
 ## Features
@@ -56,6 +58,7 @@ Type `/` in the prompt (or tap the **` / `** pill at the bottom-right) to open a
 | Command | Description |
 | :--- | :--- |
 | `/explore` | Browse folder files as a color-coded tree |
+| `/web [port]` | Start the read-only browser UI (loopback only, default port `8787`) |
 | `/changes` | View staged, unstaged, and untracked changes |
 | `/commits` | Browse repository commit history |
 | `/tree` | Visual Git commit graph & branch topology |

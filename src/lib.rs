@@ -1,5 +1,6 @@
 pub mod app;
 pub mod commands;
+pub mod config;
 pub mod editor;
 pub mod event;
 pub mod explore;
@@ -9,3 +10,4 @@ pub mod syntax;
 pub mod theme;
 pub mod ui;
 pub mod watcher;
+pub mod web;

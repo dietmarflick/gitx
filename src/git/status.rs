@@ -1,8 +1,9 @@
 use anyhow::{Result, bail};
+use serde::Serialize;
 
 use super::{FileStatusKind, GitService};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum RepoOpState {
     Normal,
     Merging,
@@ -10,7 +11,7 @@ pub enum RepoOpState {
     CherryPicking,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum WorkingChangeGroup {
     Staged,
     Unstaged,
@@ -27,7 +28,7 @@ impl WorkingChangeGroup {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WorkingChange {
     pub group: WorkingChangeGroup,
     pub status: FileStatusKind,
@@ -36,7 +37,7 @@ pub struct WorkingChange {
     pub is_conflicted: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RepoStatus {
     pub in_repo: bool,
     pub repo_name: String,

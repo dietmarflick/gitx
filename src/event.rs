@@ -7,6 +7,7 @@ use crate::git::{
     CommitEntry, CommitFileChange, DiffDocument, EditorFileDocument, GitService, RepoStatus,
     TreeRow,
 };
+use crate::web::ServerHandle;
 
 #[derive(Debug)]
 pub enum AppEvent {
@@ -52,5 +53,7 @@ pub enum AppEvent {
         exit_code: Option<i32>,
         cancelled: bool,
     },
+    WebServerStarted(Box<ServerHandle>),
+    WebServerFailed(String),
     Tick,
 }
