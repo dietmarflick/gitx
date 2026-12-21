@@ -155,8 +155,10 @@ async fn web_server_enforces_auth_host_origin_and_serves_api() {
     let r = raw_http_get(addr, "/", &host, &[("Origin", "http://evil.example")]).await;
     assert_eq!(status_code(&r), 403);
 
-    // Valid token -> 303 redirect setting HttpOnly SameSite=Strict cookie
-    let token_path = format!("/?token={}", handle.token);
+    // Valid token (4 chars) -> 303 redirect setting HttpOnly SameSite=Strict cookie
+    assert_eq!(handle.token.len(), 4);
+    assert!(handle.url.ends_with(&format!("/?t={}", handle.token)));
+    let token_path = format!("/?t={}", handle.token);
     let r = raw_http_get(addr, &token_path, &host, &[]).await;
     assert_eq!(status_code(&r), 303);
     assert_eq!(header_value(&r, "location"), Some("/"));

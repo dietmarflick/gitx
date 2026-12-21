@@ -37,12 +37,57 @@ struct Cli {
 
     /// Start the read-only web UI directly without the TUI (default port: 8787)
     #[arg(
+        short = 'w',
         long = "web",
         value_name = "PORT",
         num_args = 0..=1,
         default_missing_value = "8787"
     )]
     web: Option<u16>,
+
+    /// Launch the default web browser when starting with --web/-w
+    #[arg(short = 'l', long = "launch")]
+    launch: bool,
+}
+
+fn expand_combined_web_flags(args: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for arg in args {
+        match arg.as_str() {
+            "-wl" | "-lw" => {
+                // Place `-l` first so `-wl 9000` still binds `9000` as `-w`'s port.
+                out.push("-l".to_string());
+                out.push("-w".to_string());
+            }
+            _ => out.push(arg),
+        }
+    }
+    out
+}
+
+fn open_default_browser(url: &str) -> std::io::Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", url])
+            .spawn()?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(url).spawn()?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let opener = if std::env::var_os("TERMUX_VERSION").is_some() {
+            "termux-open-url"
+        } else {
+            "xdg-open"
+        };
+        std::process::Command::new(opener).arg(url).spawn()?;
+        Ok(())
+    }
 }
 
 struct TerminalCleanup;
@@ -70,7 +115,7 @@ fn install_panic_hook() {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(expand_combined_web_flags(std::env::args()));
     let cwd = match cli.dir {
         Some(dir) => std::fs::canonicalize(&dir)
             .with_context(|| format!("failed to access directory: {}", dir.display()))?,
@@ -81,8 +126,14 @@ async fn main() -> Result<()> {
 
     if let Some(port) = cli.web {
         let mut handle = gitx::web::start_server(cwd, git, port).await?;
-        println!("gitx web UI: {}", handle.url());
+        println!("gitx web UI:");
+        println!("{}", handle.url());
         println!("Listening on 127.0.0.1 only (press Ctrl+C to stop)");
+        if cli.launch
+            && let Err(err) = open_default_browser(handle.url())
+        {
+            eprintln!("Failed to launch browser: {err}");
+        }
         let _ = tokio::signal::ctrl_c().await;
         handle.stop();
         return Ok(());

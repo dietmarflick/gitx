@@ -585,7 +585,8 @@ impl App {
                 self.push_info_block(
                     "/web".to_string(),
                     vec![
-                        Line::raw(format!("gitx web UI: {url}")),
+                        Line::raw("gitx web UI:"),
+                        Line::raw(url),
                         Line::raw(format!(
                             "Listening on {addr} (loopback only, read-only). Stops on /quit."
                         )),
@@ -1442,7 +1443,8 @@ impl App {
             self.push_info_block(
                 "/web".to_string(),
                 vec![
-                    Line::raw(format!("gitx web UI already running: {url}")),
+                    Line::raw("gitx web UI already running:"),
+                    Line::raw(url),
                     Line::raw(format!("Listening on {addr} (loopback only, read-only).")),
                 ],
                 0,

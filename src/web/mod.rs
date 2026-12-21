@@ -91,7 +91,7 @@ impl Drop for ServerHandle {
 
 #[derive(Debug, Deserialize)]
 struct IndexQuery {
-    token: Option<String>,
+    t: Option<String>,
 }
 
 async fn index_handler(
@@ -99,7 +99,7 @@ async fn index_handler(
     headers: HeaderMap,
     Query(q): Query<IndexQuery>,
 ) -> Response {
-    if let Some(tok) = q.token.as_deref() {
+    if let Some(tok) = q.t.as_deref() {
         if constant_time_eq(tok, &state.token) {
             let cookie = format!(
                 "{TOKEN_COOKIE_NAME}={}; Path=/; HttpOnly; SameSite=Strict",
@@ -135,7 +135,7 @@ fn unauthorized_html() -> Response {
         StatusCode::UNAUTHORIZED,
         [(header::CACHE_CONTROL, "no-store")],
         Html(
-            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>gitx – Unauthorized</title><style>body{font-family:system-ui,sans-serif;background:#0f1117;color:#e6edf3;display:grid;place-items:center;min-height:100dvh;margin:0;padding:1.5rem}.card{max-width:460px;background:#161b22;border:1px solid #30363d;border-radius:12px;padding:1.5rem}h1{margin:0 0 .5rem;font-size:1.25rem}p{margin:0;color:#8b949e;line-height:1.5}</style></head><body><div class=\"card\"><h1>Authentication required</h1><p>Open the full URL printed by <code>gitx</code> (including the <code>?token=...</code> parameter) to start a session.</p></div></body></html>",
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>gitx – Unauthorized</title><style>body{font-family:system-ui,sans-serif;background:#0f1117;color:#e6edf3;display:grid;place-items:center;min-height:100dvh;margin:0;padding:1.5rem}.card{max-width:460px;background:#161b22;border:1px solid #30363d;border-radius:12px;padding:1.5rem}h1{margin:0 0 .5rem;font-size:1.25rem}p{margin:0;color:#8b949e;line-height:1.5}</style></head><body><div class=\"card\"><h1>Authentication required</h1><p>Open the full URL printed by <code>gitx</code> (including the <code>?t=...</code> parameter) to start a session.</p></div></body></html>",
         ),
     )
         .into_response()
@@ -218,7 +218,7 @@ pub async fn start_server(
         changes_tx,
     };
     let app = build_router(state);
-    let url = format!("http://{addr}/?token={token}");
+    let url = format!("http://{addr}/?t={token}");
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let task = tokio::spawn(async move {

@@ -8,11 +8,11 @@ use rand::RngCore;
 
 pub const TOKEN_COOKIE_NAME: &str = "gitx_token";
 
-/// Generates a 128-bit cryptographically random hex token.
+/// Generates a 4-character lowercase hex token.
 pub fn generate_token() -> String {
-    let mut bytes = [0u8; 16];
+    let mut bytes = [0u8; 2];
     rand::rng().fill_bytes(&mut bytes);
-    let mut out = String::with_capacity(32);
+    let mut out = String::with_capacity(4);
     for b in bytes {
         out.push_str(&format!("{b:02x}"));
     }
