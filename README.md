@@ -30,7 +30,8 @@ Run `gitx` in any repository:
 gitx
 gitx -C /path/to/repo
 gitx --web          # start read-only browser UI on http://127.0.0.1:8787
-gitx --web 9000     # custom port
+gitx -w 9000         # short form with custom port
+gitx -wl             # start web UI and launch default browser (--web --launch)
 ```
 
 ## Features

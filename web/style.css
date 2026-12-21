@@ -744,8 +744,7 @@ html, body {
   background: rgba(0, 0, 0, 0.55);
   display: grid;
   place-items: start center;
-  padding-top: min(14vh, 110px);
-  padding-inline: 16px;
+  padding: min(10vh, 72px) 16px 24px;
   z-index: 50;
 }
 
@@ -753,6 +752,9 @@ html, body {
 
 .palette, .help-dialog {
   width: min(540px, 100%);
+  max-height: calc(100dvh - 96px);
+  display: flex;
+  flex-direction: column;
   background: var(--bg-elev);
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -826,10 +828,16 @@ html, body {
   justify-content: space-between;
   padding: 12px 16px;
   border-bottom: 1px solid var(--border-soft);
+  flex-shrink: 0;
 }
 
 .help-header h2 { margin: 0; font-size: 15px; }
-.help-body { padding: 14px 16px; }
+.help-body {
+  padding: 14px 16px;
+  overflow-y: auto;
+  min-height: 0;
+  -webkit-overflow-scrolling: touch;
+}
 .setting-row {
   display: flex;
   flex-direction: column;
