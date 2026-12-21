@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
 use anyhow::{Result, bail};
+use serde::Serialize;
 use similar::{ChangeTag, TextDiff};
 
 use crate::syntax::{HighlightedSpan, highlight_code};
@@ -44,7 +45,7 @@ impl DiffSource {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum DiffLineKind {
     Context,
     Added,
@@ -52,13 +53,13 @@ pub enum DiffLineKind {
     NoNewline,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct InlineSegment {
     pub text: String,
     pub emphasized: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DiffLine {
     pub kind: DiffLineKind,
     pub old_line: Option<usize>,
@@ -85,7 +86,7 @@ impl DiffLine {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DiffHunk {
     pub header: String,
     pub old_start: usize,
@@ -93,7 +94,7 @@ pub struct DiffHunk {
     pub lines: Vec<DiffLine>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DiffDocument {
     pub path: String,
     pub source_label: String,
@@ -121,14 +122,14 @@ impl DiffDocument {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EditorFileLine {
     pub line_no: usize,
     pub is_added: bool,
     pub spans: Vec<HighlightedSpan>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EditorFileDocument {
     pub path: String,
     pub source_label: String,

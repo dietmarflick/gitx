@@ -4,6 +4,7 @@ pub enum SlashCommandId {
     Tree,
     Changes,
     Explore,
+    Web,
     Clear,
     Help,
     Quit,
@@ -41,6 +42,12 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
         name: "/explore",
         description: "Browse folder files as a colored tree",
         short_desc: "File explorer",
+    },
+    SlashCommand {
+        id: SlashCommandId::Web,
+        name: "/web",
+        description: "Start read-only browser UI (/web [port])",
+        short_desc: "Web UI",
     },
     SlashCommand {
         id: SlashCommandId::Clear,

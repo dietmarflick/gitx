@@ -2,12 +2,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::{Result, bail};
+use serde::Serialize;
 
 use crate::git::{FileStatusKind, GitService, WorkingChange, WorkingChangeGroup};
 
 const MAX_NON_REPO_FILES: usize = 10_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub enum ExploreStatus {
     Clean,
     Untracked,
@@ -44,14 +45,14 @@ impl ExploreStatus {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ExploreFileEntry {
     pub rel_path: String,
     pub status: ExploreStatus,
     pub working_group: Option<WorkingChangeGroup>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ExploreRow {
     pub rel_path: String,
     pub name: String,

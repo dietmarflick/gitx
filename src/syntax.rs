@@ -1,6 +1,8 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
+use serde::Serialize;
+
 use syntect::easy::HighlightLines;
 use syntect::highlighting::{FontStyle, Theme, ThemeSet};
 use syntect::parsing::{SyntaxReference, SyntaxSet};
@@ -10,7 +12,7 @@ use crate::theme::expand_tabs_from_col;
 
 const TAB_WIDTH: usize = 4;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct HighlightedSpan {
     pub text: String,
     pub fg: Option<(u8, u8, u8)>,

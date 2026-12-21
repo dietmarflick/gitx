@@ -1,9 +1,10 @@
 use anyhow::{Result, bail};
+use serde::Serialize;
 
 use super::log::{CommitEntry, parse_single_commit};
 use super::{GitService, is_unborn_error};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum GraphCellKind {
     Space,
     Commit,
@@ -14,7 +15,7 @@ pub enum GraphCellKind {
     Other(char),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct GraphCell {
     pub kind: GraphCellKind,
     pub lane: usize,
@@ -34,7 +35,7 @@ impl GraphCell {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TreeRow {
     pub graph: Vec<GraphCell>,
     pub commit: Option<CommitEntry>,

@@ -34,6 +34,15 @@ struct Cli {
     /// Run gitx in the specified directory
     #[arg(short = 'C', long = "dir", value_name = "PATH")]
     dir: Option<PathBuf>,
+
+    /// Start the read-only web UI directly without the TUI (default port: 8787)
+    #[arg(
+        long = "web",
+        value_name = "PORT",
+        num_args = 0..=1,
+        default_missing_value = "8787"
+    )]
+    web: Option<u16>,
 }
 
 struct TerminalCleanup;
@@ -68,10 +77,20 @@ async fn main() -> Result<()> {
         None => std::env::current_dir().context("failed to determine current directory")?,
     };
 
+    let git = GitService::discover(&cwd).await.ok().flatten();
+
+    if let Some(port) = cli.web {
+        let mut handle = gitx::web::start_server(cwd, git, port).await?;
+        println!("gitx web UI: {}", handle.url());
+        println!("Listening on 127.0.0.1 only (press Ctrl+C to stop)");
+        let _ = tokio::signal::ctrl_c().await;
+        handle.stop();
+        return Ok(());
+    }
+
     install_panic_hook();
 
     let (app_tx, mut app_rx) = mpsc::unbounded_channel::<AppEvent>();
-    let git = GitService::discover(&cwd).await.ok().flatten();
     let initial_status = match &git {
         Some(svc) => svc
             .status()

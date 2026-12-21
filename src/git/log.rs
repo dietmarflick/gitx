@@ -1,8 +1,9 @@
 use anyhow::{Result, bail};
+use serde::Serialize;
 
 use super::{GitService, is_unborn_error};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum FileStatusKind {
     Added,
     Modified,
@@ -45,7 +46,7 @@ impl FileStatusKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum RefKind {
     Head,
     LocalBranch,
@@ -53,13 +54,13 @@ pub enum RefKind {
     Tag,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RefBadge {
     pub kind: RefKind,
     pub label: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CommitEntry {
     pub oid: String,
     pub short_oid: String,
@@ -69,7 +70,7 @@ pub struct CommitEntry {
     pub subject: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CommitFileChange {
     pub status: FileStatusKind,
     pub path: String,

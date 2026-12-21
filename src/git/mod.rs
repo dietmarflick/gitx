@@ -104,6 +104,7 @@ impl GitService {
         let mut cmd = Command::new("git");
         cmd.args([
             "--no-pager",
+            "--no-optional-locks",
             "-c",
             "color.ui=never",
             "-c",

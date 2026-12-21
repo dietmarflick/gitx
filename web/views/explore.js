@@ -1,0 +1,209 @@
+import { getExplore } from '../api.js';
+import { clear, el, emptyState, exploreBadge } from '../util.js';
+
+const RANK = {
+  Clean: 0,
+  Untracked: 1,
+  Added: 2,
+  Modified: 3,
+  Deleted: 4,
+  Conflicted: 5,
+};
+
+function buildTree(entries) {
+  const root = { name: '', relPath: '', isDir: true, status: 'Clean', children: new Map(), entry: null };
+  for (const entry of entries) {
+    const parts = entry.rel_path.split('/').filter(Boolean);
+    let node = root;
+    let acc = '';
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      acc = acc ? `${acc}/${part}` : part;
+      const isLast = i === parts.length - 1;
+      if (!node.children.has(part)) {
+        node.children.set(part, {
+          name: part,
+          relPath: acc,
+          isDir: !isLast,
+          status: isLast ? entry.status : 'Clean',
+          children: new Map(),
+          entry: isLast ? entry : null,
+        });
+      }
+      const next = node.children.get(part);
+      if (RANK[entry.status] > RANK[next.status]) {
+        next.status = entry.status;
+      }
+      node = next;
+    }
+  }
+  return root;
+}
+
+function flatten(node, expanded, depth, out) {
+  const children = Array.from(node.children.values()).sort((a, b) => {
+    if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+  for (const child of children) {
+    out.push({ ...child, depth });
+    if (child.isDir && expanded.has(child.relPath)) {
+      flatten(child, expanded, depth + 1, out);
+    }
+  }
+}
+
+export function createExploreView(ctx) {
+  const expanded = new Set();
+  let allDirs = [];
+  let rawEntries = [];
+  let inRepo = true;
+  let filter = '';
+  let initialized = false;
+  let selectedPath = null;
+  let lastDigest = '';
+
+  const renderList = (container) => {
+    clear(container);
+    const foldBtn = el('button', {
+      class: 'pill-btn',
+      type: 'button',
+      text: expanded.size > 0 ? 'Collapse' : 'Expand',
+      onClick: () => {
+        if (expanded.size > 0) expanded.clear();
+        else allDirs.forEach((d) => expanded.add(d));
+        renderRows(scroll);
+        foldBtn.textContent = expanded.size > 0 ? 'Collapse' : 'Expand';
+      },
+    });
+    const header = el('div', { class: 'pane-header' }, [
+      el('span', { class: 'pane-title', text: 'Explore' }),
+      el('span', { class: 'pane-spacer' }),
+      foldBtn,
+    ]);
+    const filterInput = el('input', {
+      class: 'filter-input',
+      type: 'search',
+      placeholder: 'Filter files… (f)',
+      value: filter,
+      onInput: (ev) => {
+        filter = ev.target.value;
+        renderRows(scroll);
+      },
+    });
+    const scroll = el('div', { class: 'pane-scroll' });
+    container.appendChild(header);
+    container.appendChild(el('div', { class: 'filter-bar' }, [filterInput]));
+    container.appendChild(scroll);
+    renderRows(scroll);
+  };
+
+  const renderRows = (scroll) => {
+    const prevScroll = scroll.scrollTop;
+    clear(scroll);
+    const q = filter.trim().toLowerCase();
+    const filtered = q
+      ? rawEntries.filter((e) => e.rel_path.toLowerCase().includes(q))
+      : rawEntries;
+
+    if (filtered.length === 0) {
+      scroll.appendChild(emptyState('No files', q ? 'Try a different filter.' : 'Directory is empty.'));
+      return;
+    }
+
+    if (q) {
+      for (const entry of filtered) {
+        const badge = exploreBadge(entry.status);
+        const row = el('div', {
+          class: `list-row tree-row${selectedPath === entry.rel_path ? ' selected' : ''}`,
+          dataset: { path: entry.rel_path },
+          onClick: () => openEntry(entry, scroll, row),
+        }, [
+          el('span', { class: `row-name st-${entry.status}`, text: entry.rel_path }),
+          badge ? el('span', { class: `status-badge st-${entry.status}`, text: badge }) : null,
+        ]);
+        scroll.appendChild(row);
+      }
+      return;
+    }
+
+    const tree = buildTree(filtered);
+    const rows = [];
+    flatten(tree, expanded, 0, rows);
+    for (const item of rows) {
+      const badge = item.isDir && item.status === 'Clean' ? '' : exploreBadge(item.status);
+      const isOpen = expanded.has(item.relPath);
+      const row = el('div', {
+        class: `list-row tree-row${selectedPath === item.relPath ? ' selected' : ''}`,
+        style: `padding-left:${10 + item.depth * 14}px`,
+        dataset: { path: item.relPath },
+        onClick: () => {
+          if (item.isDir) {
+            if (expanded.has(item.relPath)) expanded.delete(item.relPath);
+            else expanded.add(item.relPath);
+            renderRows(scroll);
+          } else if (item.entry) {
+            openEntry(item.entry, scroll, row);
+          }
+        },
+      }, [
+        el('span', { class: 'tree-chevron', text: item.isDir ? (isOpen ? '▾' : '▸') : '' }),
+        el('span', { class: `row-name st-${item.status}`, text: item.name }),
+        badge ? el('span', { class: `status-badge st-${item.status}`, text: badge }) : null,
+      ]);
+      scroll.appendChild(row);
+    }
+    scroll.scrollTop = prevScroll;
+  };
+
+  const openEntry = (entry, scroll, row) => {
+    selectedPath = entry.rel_path;
+    if (scroll) {
+      scroll.querySelectorAll('.list-row.selected').forEach((r) => r.classList.remove('selected'));
+    }
+    if (row) {
+      row.classList.add('selected');
+    }
+    let source = 'working';
+    if (!inRepo) source = 'local';
+    else if (entry.working_group === 'Staged') source = 'staged';
+    else if (entry.working_group === 'Unstaged') source = 'unstaged';
+    else if (entry.working_group === 'Untracked') source = 'untracked';
+    ctx.openFile({ source, path: entry.rel_path, mode: 'file' });
+  };
+
+  return {
+    async load(container, opts = {}) {
+      const prevScroll = container.querySelector('.pane-scroll')?.scrollTop || 0;
+      const data = await getExplore();
+      const digest = JSON.stringify(data);
+      if (opts.background && digest === lastDigest) return;
+      lastDigest = digest;
+      inRepo = data.in_repo;
+      rawEntries = data.entries || [];
+      const dirSet = new Set();
+      for (const e of rawEntries) {
+        const parts = e.rel_path.split('/');
+        let acc = '';
+        for (let i = 0; i < parts.length - 1; i++) {
+          acc = acc ? `${acc}/${parts[i]}` : parts[i];
+          dirSet.add(acc);
+        }
+      }
+      allDirs = Array.from(dirSet);
+      if (!initialized) {
+        initialized = true;
+        // Expand top-level folders by default
+        for (const d of allDirs) {
+          if (!d.includes('/')) expanded.add(d);
+        }
+      }
+      renderList(container);
+      const scroll = container.querySelector('.pane-scroll');
+      if (scroll) scroll.scrollTop = prevScroll;
+    },
+    setSelected(path) {
+      selectedPath = path;
+    },
+  };
+}
