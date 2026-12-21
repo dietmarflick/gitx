@@ -1455,7 +1455,7 @@ impl App {
         let git = self.git.clone();
         let tx = self.app_tx.clone();
         tokio::spawn(async move {
-            match crate::web::start_server(cwd, git, port).await {
+            match crate::web::start_server(cwd, git, port, true).await {
                 Ok(handle) => {
                     let _ = tx.send(AppEvent::WebServerStarted(Box::new(handle)));
                 }
