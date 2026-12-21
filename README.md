@@ -1,10 +1,14 @@
 # gitx
 
-A lightweight, responsive, cross-platform terminal Git UI written in Rust, inspired by modern CLI coding agents.
+A lightweight, responsive, cross-platform terminal and web Git UI written in Rust, inspired by modern CLI coding agents.
 
 Designed to work seamlessly across **Linux**, **Windows 10+**, and **macOS**—from narrow mobile phone terminals (40–60 columns with virtual keyboard resize handling and touch gestures) up to wide desktop monitors.
 
 ![gitx screenshot](screenshot.png)
+
+## Web UI (`gitx --web`)
+
+![gitx web UI screenshot](webui.png)
 
 ## Installation
 

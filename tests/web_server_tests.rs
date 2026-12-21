@@ -157,11 +157,15 @@ async fn web_server_enforces_auth_host_origin_and_serves_api() {
 
     // Valid token (4 chars) -> 303 redirect setting HttpOnly SameSite=Strict cookie
     assert_eq!(handle.token.len(), 4);
-    assert!(handle.url.ends_with(&format!("/?t={}", handle.token)));
-    let token_path = format!("/?t={}", handle.token);
+    assert!(handle.url.ends_with(&format!("/t/{}", handle.token)));
+    let token_path = format!("/t/{}", handle.token);
     let r = raw_http_get(addr, &token_path, &host, &[]).await;
     assert_eq!(status_code(&r), 303);
     assert_eq!(header_value(&r, "location"), Some("/"));
+    // Legacy query parameter `?t=` still works
+    let legacy_path = format!("/?t={}", handle.token);
+    let r_legacy = raw_http_get(addr, &legacy_path, &host, &[]).await;
+    assert_eq!(status_code(&r_legacy), 303);
     let set_cookie = header_value(&r, "set-cookie").expect("set-cookie header");
     assert!(set_cookie.contains("HttpOnly"));
     assert!(set_cookie.contains("SameSite=Strict"));
