@@ -4,8 +4,11 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
-use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{
+    IntoResponse, Response,
+    sse::{Event, KeepAlive, Sse},
+};
 use serde::{Deserialize, Serialize};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
@@ -279,6 +282,137 @@ pub async fn get_file(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(doc))
+}
+
+const MAX_RAW_FILE_BYTES: usize = 10 * 1024 * 1024;
+
+fn content_type_for_path(path: &str) -> &'static str {
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("bmp") => "image/bmp",
+        Some("ico") => "image/x-icon",
+        Some("avif") => "image/avif",
+        Some("md") | Some("markdown") | Some("mdown") | Some("mkd") | Some("mkdn") => {
+            "text/markdown; charset=utf-8"
+        }
+        Some("bpmn") => "application/xml; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+fn read_raw_limited(
+    full_path: &std::path::Path,
+    max_bytes: usize,
+) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::Read as _;
+
+    let Ok(meta) = std::fs::metadata(full_path) else {
+        return Ok(None);
+    };
+    if meta.is_dir() {
+        return Ok(None);
+    }
+    let file = std::fs::File::open(full_path)?;
+    let mut bytes = Vec::with_capacity((meta.len() as usize).min(max_bytes + 1));
+    file.take((max_bytes + 1) as u64).read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
+}
+
+pub async fn get_raw(
+    State(state): State<WebState>,
+    Query(q): Query<DiffQuery>,
+) -> Result<Response, (StatusCode, String)> {
+    let clean_path =
+        validate_rel_path(&q.path).map_err(|code| (code, "Invalid path".to_string()))?;
+
+    let bytes = match &state.git {
+        Some(svc) if q.source != "local" => {
+            let source = parse_diff_source(&q)?;
+            match &source {
+                DiffSource::WorkingUntracked { path }
+                | DiffSource::WorkingUnstaged { path }
+                | DiffSource::WorkingFile { path } => {
+                    let target = resolve_safe_repo_path(svc.repo_root(), path)
+                        .map_err(|code| (code, "Access denied".to_string()))?;
+                    tokio::task::spawn_blocking(move || {
+                        read_raw_limited(&target, MAX_RAW_FILE_BYTES)
+                    })
+                    .await
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+                }
+                DiffSource::WorkingStaged { path } => {
+                    let spec = format!(":{path}");
+                    let out = svc
+                        .run_git_raw(&["show", &spec])
+                        .await
+                        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                    if out.status.success() {
+                        Some(out.stdout)
+                    } else {
+                        None
+                    }
+                }
+                DiffSource::CommitFile { oid, path } => {
+                    let spec = format!("{oid}:{path}");
+                    let out = svc
+                        .run_git_raw(&["show", &spec])
+                        .await
+                        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                    if out.status.success() {
+                        Some(out.stdout)
+                    } else {
+                        None
+                    }
+                }
+            }
+        }
+        _ => {
+            let target = resolve_safe_repo_path(&state.cwd, &clean_path)
+                .map_err(|code| (code, "Access denied".to_string()))?;
+            tokio::task::spawn_blocking(move || read_raw_limited(&target, MAX_RAW_FILE_BYTES))
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        }
+    };
+
+    let Some(bytes) = bytes else {
+        return Err((StatusCode::NOT_FOUND, "File not found".to_string()));
+    };
+    if bytes.len() > MAX_RAW_FILE_BYTES {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "File exceeds 10 MiB preview limit".to_string(),
+        ));
+    }
+
+    let content_type = content_type_for_path(&clean_path);
+    let mut resp = (StatusCode::OK, bytes).into_response();
+    let headers = resp.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if content_type == "image/svg+xml" {
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(
+                "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'",
+            ),
+        );
+    }
+    Ok(resp)
 }
 
 pub async fn get_config() -> Json<GitxConfig> {

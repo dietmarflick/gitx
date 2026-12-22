@@ -9,7 +9,7 @@ use gitx::git::GitService;
 use gitx::web::security::{
     is_allowed_host, is_allowed_origin, resolve_safe_repo_path, validate_rel_path,
 };
-use gitx::web::start_server;
+use gitx::web::{is_gitx_tasklist_output, parse_windows_netstat_pids, start_server};
 
 async fn raw_http_get(
     addr: std::net::SocketAddr,
@@ -235,6 +235,188 @@ async fn web_server_enforces_auth_host_origin_and_serves_api() {
     assert!(err.to_string().contains("already in use"));
 
     handle.stop();
+}
+
+#[tokio::test]
+async fn web_server_serves_vendor_assets_and_raw_files() {
+    let dir = init_temp_repo();
+    fs::write(
+        dir.path().join("README.md"),
+        "# Hello\n\n```rust\nfn main() {}\n```\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("diagram.svg"),
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"></svg>",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("process.bpmn"),
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><definitions/>",
+    )
+    .unwrap();
+    let png_bytes: [u8; 8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+    fs::write(dir.path().join("tiny.png"), png_bytes).unwrap();
+
+    // Stage README.md to verify staged raw fetch
+    let add = Command::new("git")
+        .args(["add", "README.md"])
+        .current_dir(dir.path())
+        .output()
+        .expect("git add");
+    assert!(add.status.success());
+
+    let git = GitService::discover(dir.path()).await.unwrap();
+    let mut handle = start_server(dir.path().to_path_buf(), git, 0, true)
+        .await
+        .expect("start server");
+    let addr = handle.addr;
+    let host = addr.to_string();
+
+    let login = raw_http_get(addr, &format!("/t/{}", handle.token), &host, &[]).await;
+    let set_cookie = header_value(&login, "set-cookie").expect("set-cookie header");
+    let cookie = set_cookie.split(';').next().unwrap();
+
+    // Vendor assets are served with caching
+    for (asset, expected_ct) in [
+        ("/assets/markdown.js", "application/javascript"),
+        ("/assets/mermaid-viewer.js", "application/javascript"),
+        ("/assets/bpmn-viewer.js", "application/javascript"),
+        ("/assets/vendor/marked.min.js", "application/javascript"),
+        ("/assets/vendor/highlight.min.js", "application/javascript"),
+        ("/assets/vendor/highlight-github-dark.css", "text/css"),
+        ("/assets/vendor/mermaid.min.js", "application/javascript"),
+        (
+            "/assets/vendor/bpmn-navigated-viewer.production.min.js",
+            "application/javascript",
+        ),
+        ("/assets/vendor/diagram-js.css", "text/css"),
+        ("/assets/vendor/bpmn-js.css", "text/css"),
+    ] {
+        let r = raw_http_get(addr, asset, &host, &[]).await;
+        assert_eq!(status_code(&r), 200, "asset failed: {asset}");
+        let ct = header_value(&r, "content-type").unwrap_or("");
+        assert!(
+            ct.contains(expected_ct),
+            "unexpected content-type for {asset}: {ct}"
+        );
+    }
+
+    // /api/raw requires auth and rejects traversal / .git
+    let r = raw_http_get(addr, "/api/raw?source=local&path=README.md", &host, &[]).await;
+    assert_eq!(status_code(&r), 401);
+    let r = raw_http_get(
+        addr,
+        "/api/raw?source=local&path=.git/config",
+        &host,
+        &[("Cookie", cookie)],
+    )
+    .await;
+    assert_eq!(status_code(&r), 403);
+    let r = raw_http_get(
+        addr,
+        "/api/raw?source=local&path=../secret",
+        &host,
+        &[("Cookie", cookie)],
+    )
+    .await;
+    assert_eq!(status_code(&r), 400);
+
+    // Markdown, SVG (with sandbox CSP), BPMN, PNG
+    let r = raw_http_get(
+        addr,
+        "/api/raw?source=staged&path=README.md",
+        &host,
+        &[("Cookie", cookie)],
+    )
+    .await;
+    assert_eq!(status_code(&r), 200);
+    assert!(
+        header_value(&r, "content-type")
+            .unwrap_or("")
+            .contains("text/markdown")
+    );
+    assert!(r.contains("# Hello"));
+
+    let r = raw_http_get(
+        addr,
+        "/api/raw?source=working&path=diagram.svg",
+        &host,
+        &[("Cookie", cookie)],
+    )
+    .await;
+    assert_eq!(status_code(&r), 200);
+    assert_eq!(header_value(&r, "content-type"), Some("image/svg+xml"));
+    let csp = header_value(&r, "content-security-policy").unwrap_or("");
+    assert!(
+        csp.contains("sandbox"),
+        "expected sandbox CSP for SVG, got: {csp}"
+    );
+
+    let r = raw_http_get(
+        addr,
+        "/api/raw?source=working&path=process.bpmn",
+        &host,
+        &[("Cookie", cookie)],
+    )
+    .await;
+    assert_eq!(status_code(&r), 200);
+    assert!(
+        header_value(&r, "content-type")
+            .unwrap_or("")
+            .contains("application/xml")
+    );
+
+    let r = raw_http_get(
+        addr,
+        "/api/raw?source=local&path=tiny.png",
+        &host,
+        &[("Cookie", cookie)],
+    )
+    .await;
+    assert_eq!(status_code(&r), 200);
+    assert_eq!(header_value(&r, "content-type"), Some("image/png"));
+
+    handle.stop();
+}
+
+#[test]
+fn parses_windows_netstat_and_tasklist_for_force_kill() {
+    let netstat = "\
+Active Connections
+
+  Proto  Local Address          Foreign Address        State           PID
+  TCP    127.0.0.1:8787         0.0.0.0:0              LISTENING       1234
+  TCP    127.0.0.1:8787         0.0.0.0:0              LISTENING       9999
+  TCP    127.0.0.1:87870        0.0.0.0:0              LISTENING       5555
+  TCP    127.0.0.1:8787         127.0.0.1:54321        ESTABLISHED     4321
+  TCP    [::1]:8787             [::]:0                 LISTENING       6789
+";
+    assert_eq!(
+        parse_windows_netstat_pids(netstat, 8787, 9999),
+        vec![1234, 6789]
+    );
+
+    let netstat_de = "\
+Aktive Verbindungen
+
+  Proto  Lokale Adresse         Remoteadresse          Status           PID
+  TCP    127.0.0.1:8787         0.0.0.0:0              ABHREN          2468
+  TCP    127.0.0.1:8787         127.0.0.1:51234        HERGESTELLT      1357
+";
+    assert_eq!(
+        parse_windows_netstat_pids(netstat_de, 8787, 9999),
+        vec![2468]
+    );
+
+    assert!(is_gitx_tasklist_output(
+        "\"gitx.exe\",\"1234\",\"Console\",\"1\",\"12,345 K\"\r\n"
+    ));
+    assert!(is_gitx_tasklist_output("\"GITX.EXE\",\"1234\""));
+    assert!(!is_gitx_tasklist_output(
+        "\"node.exe\",\"1234\",\"Console\",\"1\",\"50,000 K\"\r\n"
+    ));
+    assert!(!is_gitx_tasklist_output("INFO: No tasks are running"));
 }
 
 #[tokio::test]

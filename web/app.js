@@ -4,7 +4,7 @@ import { initSplitter } from './splitter.js';
 import { branchDisplay, clear, el, emptyState } from './util.js';
 import { createChangesView } from './views/changes.js';
 import { createCommitsView, renderCommitDetail } from './views/commits.js';
-import { renderFileViewer } from './views/diff.js';
+import { availableModesForFile, isMarkdownPath, renderFileViewer } from './views/diff.js';
 import { createExploreView } from './views/explore.js';
 import { createGraphView } from './views/graph.js';
 
@@ -17,13 +17,35 @@ const liveIndicator = document.getElementById('live-indicator');
 
 const state = {
   view: 'explore',
+  inRepo: true,
   detail: null, // { type: 'file' | 'commit', ... }
   wrap: localStorage.getItem('gitx.wrap') === '1',
   theme: localStorage.getItem('gitx.theme') || '',
+  railCollapsed: localStorage.getItem('gitx.railCollapsed') !== '0',
 };
 
 if (state.theme) {
   document.documentElement.dataset.theme = state.theme;
+}
+
+const railToggleBtn = document.getElementById('btn-rail-toggle');
+const applyRailCollapsed = (collapsed) => {
+  state.railCollapsed = Boolean(collapsed);
+  appShell.classList.toggle('rail-collapsed', state.railCollapsed);
+  if (railToggleBtn) {
+    const label = state.railCollapsed ? 'Expand sidebar' : 'Collapse sidebar';
+    railToggleBtn.title = label;
+    railToggleBtn.setAttribute('aria-label', label);
+    railToggleBtn.setAttribute('aria-pressed', String(state.railCollapsed));
+  }
+};
+applyRailCollapsed(state.railCollapsed);
+if (railToggleBtn) {
+  railToggleBtn.addEventListener('click', () => {
+    const next = !state.railCollapsed;
+    localStorage.setItem('gitx.railCollapsed', next ? '1' : '0');
+    applyRailCollapsed(next);
+  });
 }
 
 const showMobileDetail = (show) => {
@@ -44,35 +66,41 @@ const updateNavActive = () => {
   });
 };
 
-const writeHash = () => {
+const buildHash = () => {
   if (state.detail && state.detail.type === 'file') {
     const p = new URLSearchParams({
       source: state.detail.source,
       path: state.detail.path,
       mode: state.detail.mode || 'diff',
+      view: state.view,
     });
     if (state.detail.oid) p.set('oid', state.detail.oid);
-    history.replaceState(null, '', `#/diff?${p}`);
-    return;
+    return `#/diff?${p}`;
   }
   if (state.detail && state.detail.type === 'commit') {
-    history.replaceState(null, '', `#/commits/${encodeURIComponent(state.detail.commit.oid)}`);
-    return;
+    return `#/commits/${encodeURIComponent(state.detail.commit.oid)}`;
   }
-  history.replaceState(null, '', `#/${state.view}`);
+  return `#/${state.view}`;
+};
+
+const writeHash = ({ replace = false } = {}) => {
+  const next = buildHash();
+  if (location.hash === next) return;
+  if (replace) history.replaceState(null, '', next);
+  else history.pushState(null, '', next);
 };
 
 const viewCtx = {
-  openFile(params) {
+  openFile(params, { replace = false, skipHistory = false } = {}) {
     state.detail = { type: 'file', ...params };
     showMobileDetail(true);
-    writeHash();
+    if (!skipHistory) writeHash({ replace });
     renderCurrentDetail();
   },
-  openCommit(commit) {
+  openCommit(commit, { replace = false, skipHistory = false } = {}) {
     state.detail = { type: 'commit', commit };
     showMobileDetail(true);
-    writeHash();
+    if (!skipHistory) writeHash({ replace });
     renderCurrentDetail();
   },
 };
@@ -130,14 +158,16 @@ async function renderCurrentDetail() {
   }
 }
 
-async function switchView(viewName, { keepDetail = false } = {}) {
+async function switchView(viewName, { keepDetail = false, replace = false, skipHistory = false } = {}) {
   if (!views[viewName]) return;
   state.view = viewName;
   updateNavActive();
   if (!keepDetail) {
     showMobileDetail(false);
+    state.detail = null;
+    renderWelcomeDetail();
   }
-  writeHash();
+  if (!skipHistory) writeHash({ replace });
   try {
     await views[viewName].load(listPane);
   } catch (err) {
@@ -153,6 +183,13 @@ async function refreshStatus() {
     document.title = `gitx — ${status.repo_name || 'repo'}`;
     document.getElementById('branch-pill').textContent = branchDisplay(status);
 
+    state.inRepo = Boolean(status.in_repo);
+    document.querySelectorAll('[data-view="changes"], [data-view="commits"], [data-view="tree"]').forEach((btn) => {
+      btn.hidden = !state.inRepo;
+    });
+    if (!state.inRepo && state.view !== 'explore') {
+      switchView('explore', { keepDetail: true, replace: true });
+    }
     const chips = document.getElementById('status-chips');
     clear(chips);
     if (status.in_repo) {
@@ -168,6 +205,8 @@ async function refreshStatus() {
     const total = (status.staged_count || 0) + (status.unstaged_count || 0) + (status.untracked_count || 0);
     badge.hidden = total === 0;
     badge.textContent = String(total);
+    const changesNavBtn = document.querySelector('.rail .nav-item[data-view="changes"]');
+    if (changesNavBtn) changesNavBtn.classList.toggle('has-changes', total > 0);
   } catch {
     // Ignore transient status refresh errors
   }
@@ -181,6 +220,9 @@ const toggleTheme = () => {
   document.documentElement.dataset.theme = next;
   state.theme = next;
   localStorage.setItem('gitx.theme', next);
+  if (state.detail && state.detail.type === 'file' && state.detail.mode === 'render' && isMarkdownPath(state.detail.path)) {
+    renderCurrentDetail();
+  }
 };
 
 const openHelp = () => { helpBackdrop.hidden = false; };
@@ -460,11 +502,15 @@ window.addEventListener('keydown', (ev) => {
   } else if (ev.key === 't' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
     ev.preventDefault();
     toggleTheme();
-  } else if (ev.key === 'v' && state.detail && state.detail.type === 'file' && state.detail.source !== 'local') {
-    ev.preventDefault();
-    state.detail.mode = state.detail.mode === 'diff' ? 'file' : 'diff';
-    writeHash();
-    renderCurrentDetail();
+  } else if (ev.key === 'v' && state.detail && state.detail.type === 'file') {
+    const modes = availableModesForFile(state.detail.source, state.detail.path);
+    if (modes.length > 1) {
+      ev.preventDefault();
+      const idx = modes.indexOf(state.detail.mode);
+      state.detail.mode = modes[(idx + 1) % modes.length];
+      writeHash();
+      renderCurrentDetail();
+    }
   } else if (ev.key === 'w' && state.detail && state.detail.type === 'file') {
     ev.preventDefault();
     state.wrap = !state.wrap;
@@ -515,6 +561,51 @@ subscribeEvents(
   },
 );
 
+async function applyHashRoute(hash, { isInitial = false } = {}) {
+  const effective = hash || '#/explore';
+  const navOpts = isInitial ? { replace: true } : { skipHistory: true };
+
+  if (effective.startsWith('#/diff?')) {
+    const p = new URLSearchParams(effective.slice('#/diff?'.length));
+    const source = p.get('source') || 'working';
+    const path = p.get('path') || '';
+    const oid = p.get('oid') || '';
+    const mode = p.get('mode') || 'diff';
+    const requestedView = p.get('view');
+    const targetView = views[requestedView]
+      ? requestedView
+      : (source === 'commit' ? 'commits' : source === 'local' ? 'explore' : 'changes');
+    const shouldLoadList = isInitial || state.view !== targetView || !listPane.children.length;
+    if (shouldLoadList) {
+      await switchView(targetView, { keepDetail: Boolean(path), ...navOpts });
+    } else {
+      state.view = targetView;
+      updateNavActive();
+    }
+    if (path) viewCtx.openFile({ source, path, oid, mode }, navOpts);
+    else {
+      state.detail = null;
+      showMobileDetail(false);
+      renderWelcomeDetail();
+    }
+  } else if (effective.startsWith('#/commits/')) {
+    const oid = decodeURIComponent(effective.slice('#/commits/'.length));
+    const shouldLoadList = isInitial || state.view !== 'commits' || !listPane.children.length;
+    if (shouldLoadList) {
+      await switchView('commits', { keepDetail: true, ...navOpts });
+    }
+    viewCtx.openCommit({ oid, short_oid: oid.slice(0, 7), subject: '' }, navOpts);
+  } else {
+    const name = effective.replace(/^#\//, '').split('/')[0];
+    const targetView = views[name] ? name : 'explore';
+    await switchView(targetView, { keepDetail: false, ...navOpts });
+  }
+}
+
+window.addEventListener('popstate', () => {
+  applyHashRoute(location.hash, { isInitial: false });
+});
+
 // Restore initial route from hash
 async function boot() {
   getConfig()
@@ -525,25 +616,7 @@ async function boot() {
     })
     .catch(() => {});
   await refreshStatus();
-  const hash = location.hash || '#/explore';
-  if (hash.startsWith('#/diff?')) {
-    const p = new URLSearchParams(hash.slice('#/diff?'.length));
-    const source = p.get('source') || 'working';
-    const path = p.get('path') || '';
-    const oid = p.get('oid') || '';
-    const mode = p.get('mode') || 'diff';
-    await switchView(source === 'commit' ? 'commits' : 'changes', { keepDetail: Boolean(path) });
-    if (path) viewCtx.openFile({ source, path, oid, mode });
-    else renderWelcomeDetail();
-  } else if (hash.startsWith('#/commits/')) {
-    const oid = decodeURIComponent(hash.slice('#/commits/'.length));
-    await switchView('commits', { keepDetail: true });
-    viewCtx.openCommit({ oid, short_oid: oid.slice(0, 7), subject: '' });
-  } else {
-    const name = hash.replace(/^#\//, '').split('/')[0];
-    await switchView(views[name] ? name : 'explore');
-    renderWelcomeDetail();
-  }
+  await applyHashRoute(location.hash, { isInitial: true });
 }
 
 boot();

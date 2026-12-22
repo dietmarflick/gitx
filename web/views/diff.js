@@ -1,37 +1,158 @@
-import { getDiff, getFile } from '../api.js';
+import { getDiff, getFile, getRawText, rawUrl } from '../api.js';
+import { renderBpmnToElement, unmountBpmn } from '../bpmn-viewer.js';
+import { renderMarkdownToElement } from '../markdown.js';
 import { clear, el, emptyState } from '../util.js';
+
+const MARKDOWN_EXT_RE = /\.(md|markdown|mdown|mkd|mkdn)$/i;
+const BPMN_EXT_RE = /\.bpmn$/i;
+const SVG_EXT_RE = /\.svg$/i;
+const RASTER_IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|ico|avif)$/i;
+
+export function isMarkdownPath(path) {
+  return MARKDOWN_EXT_RE.test(String(path || ''));
+}
+
+export function isBpmnPath(path) {
+  return BPMN_EXT_RE.test(String(path || ''));
+}
+
+export function isSvgPath(path) {
+  return SVG_EXT_RE.test(String(path || ''));
+}
+
+export function isImagePath(path) {
+  return isSvgPath(path) || RASTER_IMAGE_EXT_RE.test(String(path || ''));
+}
+
+export function isRichRenderablePath(path) {
+  return isMarkdownPath(path) || isBpmnPath(path) || isImagePath(path);
+}
+
+export function availableModesForFile(source, path) {
+  const hasDiff = source !== 'local';
+  if (isMarkdownPath(path) || isBpmnPath(path) || isSvgPath(path)) {
+    return hasDiff ? ['diff', 'render', 'file'] : ['render', 'file'];
+  }
+  if (isImagePath(path)) {
+    return hasDiff ? ['diff', 'render'] : ['render'];
+  }
+  return hasDiff ? ['diff', 'file'] : ['file'];
+}
+
+function modeLabel(mode, path) {
+  if (mode === 'diff') return 'Diff';
+  if (mode === 'render') return isImagePath(path) && !isSvgPath(path) ? 'Preview' : 'Rendered';
+  return isRichRenderablePath(path) ? 'Code' : 'File';
+}
 
 function rgbToCss(fg) {
   if (!Array.isArray(fg) || fg.length !== 3) return '';
   return `rgb(${fg[0]}, ${fg[1]}, ${fg[2]})`;
 }
 
-export async function renderFileViewer(container, params, state, onChangeMode, onToggleWrap, onBack) {
-  clear(container);
-  const mode = params.mode === 'file' ? 'file' : 'diff';
-  const showHistoryBtn = Boolean(params.path);
+function renderImageViewer(body, params) {
+  const src = rawUrl({ source: params.source, path: params.path, oid: params.oid || '' });
+  let zoom = 1;
+  let checkerboard = isSvgPath(params.path);
 
-  const segmented = el('div', { class: 'segmented' }, [
-    el('button', {
-      type: 'button',
-      class: mode === 'diff' ? 'active' : '',
-      text: 'Diff',
-      onClick: () => onChangeMode('diff'),
-    }),
-    el('button', {
-      type: 'button',
-      class: mode === 'file' ? 'active' : '',
-      text: 'File',
-      onClick: () => onChangeMode('file'),
-    }),
+  const metaSpan = el('span', { class: 'image-viewer__meta', text: '' });
+  const zoomBadge = el('span', { class: 'image-viewer__badge', text: 'Fit' });
+
+  const stage = el('div', {
+    class: `image-viewer__stage${checkerboard ? ' image-viewer__checkerboard' : ''}`,
+  });
+  const img = el('img', {
+    class: 'image-viewer__img image-viewer__img--fit',
+    src,
+    alt: params.path,
+  });
+
+  const applyZoom = (mode) => {
+    if (mode === 'fit') {
+      zoom = 1;
+      img.classList.add('image-viewer__img--fit');
+      img.style.width = '';
+      img.style.maxWidth = '';
+      zoomBadge.textContent = 'Fit';
+    } else {
+      zoom = Math.max(0.1, Math.min(8, mode));
+      img.classList.remove('image-viewer__img--fit');
+      if (img.naturalWidth) {
+        img.style.width = `${Math.round(img.naturalWidth * zoom)}px`;
+        img.style.maxWidth = 'none';
+      }
+      zoomBadge.textContent = `${Math.round(zoom * 100)}%`;
+    }
+  };
+
+  img.addEventListener('load', () => {
+    const ext = (params.path.split('.').pop() || '').toUpperCase();
+    const dims = img.naturalWidth && img.naturalHeight
+      ? `${img.naturalWidth} × ${img.naturalHeight} px`
+      : '';
+    metaSpan.textContent = [ext, dims].filter(Boolean).join(' · ');
+  });
+  img.addEventListener('error', () => {
+    clear(body);
+    body.appendChild(emptyState('Failed to load image', params.path));
+  });
+
+  const checkerBtn = el('button', {
+    class: `pill-btn${checkerboard ? ' active' : ''}`,
+    type: 'button',
+    text: 'Grid',
+    title: 'Toggle checkerboard background',
+    onClick: () => {
+      checkerboard = !checkerboard;
+      stage.classList.toggle('image-viewer__checkerboard', checkerboard);
+      checkerBtn.classList.toggle('active', checkerboard);
+    },
+  });
+
+  const toolbar = el('div', { class: 'image-viewer__toolbar' }, [
+    metaSpan,
+    el('span', { class: 'pane-spacer' }),
+    el('button', { class: 'pill-btn', type: 'button', text: '−', title: 'Zoom out', onClick: () => applyZoom(img.classList.contains('image-viewer__img--fit') ? 0.75 : zoom / 1.25) }),
+    zoomBadge,
+    el('button', { class: 'pill-btn', type: 'button', text: '+', title: 'Zoom in', onClick: () => applyZoom(img.classList.contains('image-viewer__img--fit') ? 1.25 : zoom * 1.25) }),
+    el('button', { class: 'pill-btn', type: 'button', text: '100%', title: 'Actual size', onClick: () => applyZoom(1) }),
+    el('button', { class: 'pill-btn', type: 'button', text: 'Fit', title: 'Fit to pane', onClick: () => applyZoom('fit') }),
+    checkerBtn,
   ]);
 
-  const wrapBtn = el('button', {
-    class: `pill-btn${state.wrap ? ' active' : ''}`,
-    type: 'button',
-    text: 'Wrap',
-    onClick: () => onToggleWrap(),
-  });
+  stage.appendChild(img);
+  body.appendChild(el('div', { class: 'image-viewer' }, [toolbar, stage]));
+}
+
+export async function renderFileViewer(container, params, state, onChangeMode, onToggleWrap, onBack) {
+  unmountBpmn();
+  clear(container);
+
+  const modes = availableModesForFile(params.source, params.path);
+  let mode = params.mode;
+  if (!modes.includes(mode)) {
+    mode = modes[0];
+  }
+
+  const showHistoryBtn = Boolean(params.path);
+  const segmented = modes.length > 1
+    ? el('div', { class: 'segmented' }, modes.map((m) => el('button', {
+      type: 'button',
+      class: mode === m ? 'active' : '',
+      text: modeLabel(m, params.path),
+      onClick: () => onChangeMode(m),
+    })))
+    : null;
+
+  const showWrap = mode !== 'render';
+  const wrapBtn = showWrap
+    ? el('button', {
+      class: `pill-btn${state.wrap ? ' active' : ''}`,
+      type: 'button',
+      text: 'Wrap',
+      onClick: () => onToggleWrap(),
+    })
+    : null;
 
   const backBtn = params.parentCommit && onBack
     ? el('button', {
@@ -52,14 +173,42 @@ export async function renderFileViewer(container, params, state, onChangeMode, o
     el('span', { class: 'pane-spacer' }),
     showHistoryBtn ? el('span', { class: 'row-sub', id: 'viewer-stat' }) : null,
     wrapBtn,
-    params.source !== 'local' ? segmented : null,
+    segmented,
   ]);
-  const body = el('div', { class: `viewer-body${state.wrap ? ' wrap' : ''}` });
+  const body = el('div', {
+    class: `viewer-body${state.wrap && showWrap ? ' wrap' : ''}${mode === 'render' && (isBpmnPath(params.path) || isImagePath(params.path)) ? ' viewer-body--full' : ''}`,
+  });
   container.appendChild(header);
   container.appendChild(body);
   body.appendChild(emptyState('Loading…', params.path));
 
   try {
+    if (mode === 'render') {
+      if (isImagePath(params.path)) {
+        clear(body);
+        renderImageViewer(body, params);
+        return;
+      }
+      if (isBpmnPath(params.path)) {
+        const xml = await getRawText({ source: params.source, path: params.path, oid: params.oid || '' });
+        clear(body);
+        await renderBpmnToElement(xml, body);
+        return;
+      }
+      if (isMarkdownPath(params.path)) {
+        const text = await getRawText({ source: params.source, path: params.path, oid: params.oid || '' });
+        clear(body);
+        const mdHost = el('article', { class: 'md-viewer' });
+        body.appendChild(mdHost);
+        await renderMarkdownToElement(text, mdHost, {
+          source: params.source,
+          path: params.path,
+          oid: params.oid || '',
+        });
+        return;
+      }
+    }
+
     if (mode === 'diff' && params.source !== 'local') {
       const doc = await getDiff({ source: params.source, path: params.path, oid: params.oid || '' });
       clear(body);
