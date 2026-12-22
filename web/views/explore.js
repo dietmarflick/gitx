@@ -1,5 +1,6 @@
 import { getExplore } from '../api.js';
 import { clear, el, emptyState, exploreBadge } from '../util.js';
+import { isRichRenderablePath } from './diff.js';
 
 const RANK = {
   Clean: 0,
@@ -169,7 +170,8 @@ export function createExploreView(ctx) {
     else if (entry.working_group === 'Staged') source = 'staged';
     else if (entry.working_group === 'Unstaged') source = 'unstaged';
     else if (entry.working_group === 'Untracked') source = 'untracked';
-    ctx.openFile({ source, path: entry.rel_path, mode: 'file' });
+    const defaultMode = isRichRenderablePath(entry.rel_path) ? 'render' : 'file';
+    ctx.openFile({ source, path: entry.rel_path, mode: defaultMode });
   };
 
   return {

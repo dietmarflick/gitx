@@ -95,6 +95,37 @@ try {
     }
 
     Write-Host "Installed gitx to $ExeDest"
+
+    function Register-ExplorerContextMenu {
+        param([Parameter(Mandatory = $true)][string]$ExePath)
+
+        $entries = @(
+            @{
+                KeyPath = 'HKCU:\Software\Classes\Directory\shell\OpenInGitX'
+                Command = "`"$ExePath`" -C `"%1`" -wlk"
+            },
+            @{
+                KeyPath = 'HKCU:\Software\Classes\Directory\Background\shell\OpenInGitX'
+                Command = "`"$ExePath`" -C `"%V`" -wlk"
+            }
+        )
+
+        foreach ($entry in $entries) {
+            $cmdKey = Join-Path $entry.KeyPath 'command'
+            New-Item -Path $cmdKey -Force | Out-Null
+            Set-ItemProperty -Path $entry.KeyPath -Name '(Default)' -Value 'Open in GitX'
+            Set-ItemProperty -Path $entry.KeyPath -Name 'Icon' -Value "$ExePath,0"
+            Set-ItemProperty -Path $cmdKey -Name '(Default)' -Value $entry.Command
+        }
+        Write-Host 'Registered Windows Explorer context menu: "Open in GitX"'
+    }
+
+    if ($env:GITX_NO_CONTEXT_MENU -ne '1') {
+        Register-ExplorerContextMenu -ExePath $ExeDest
+    } else {
+        Write-Host 'Skipped Windows Explorer context menu registration (GITX_NO_CONTEXT_MENU=1).'
+    }
+
     & $ExeDest --version
 } finally {
     Remove-Item -Path $TempDir -Recurse -Force -ErrorAction SilentlyContinue

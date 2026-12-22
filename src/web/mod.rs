@@ -174,6 +174,7 @@ pub fn build_router(state: WebState) -> Router {
         .route("/tree", get(api::get_tree))
         .route("/diff", get(api::get_diff))
         .route("/file", get(api::get_file))
+        .route("/raw", get(api::get_raw))
         .route("/config", get(api::get_config).post(api::update_config))
         .route("/events", get(api::get_events))
         .route_layer(middleware::from_fn_with_state(
@@ -188,6 +189,133 @@ pub fn build_router(state: WebState) -> Router {
         .nest("/api", api_router)
         .layer(middleware::from_fn(security_middleware))
         .with_state(state)
+}
+
+/// Attempts to find and terminate another `gitx` process listening on `port`.
+/// Returns `Ok(true)` if at least one matching `gitx` process was killed.
+pub async fn kill_existing_gitx_on_port(port: u16) -> Result<bool> {
+    let self_pid = std::process::id();
+    let killed = tokio::task::spawn_blocking(move || kill_gitx_on_port_sync(port, self_pid))
+        .await
+        .context("force-kill task panicked")??;
+
+    if killed {
+        let bind_addr = SocketAddr::from(([127, 0, 0, 1], port));
+        for _ in 0..20 {
+            if TcpListener::bind(bind_addr).await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
+    Ok(killed)
+}
+
+#[cfg(target_os = "windows")]
+fn kill_gitx_on_port_sync(port: u16, self_pid: u32) -> Result<bool> {
+    let out = std::process::Command::new("netstat")
+        .args(["-ano", "-p", "TCP"])
+        .output()
+        .context("failed to run netstat")?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let pids = parse_windows_netstat_pids(&stdout, port, self_pid);
+    let mut killed = false;
+
+    for pid in pids {
+        let tl = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .output();
+        let Ok(tl_out) = tl else {
+            continue;
+        };
+        let line = String::from_utf8_lossy(&tl_out.stdout);
+        if is_gitx_tasklist_output(&line) {
+            let status = std::process::Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/F"])
+                .status();
+            if status.is_ok_and(|s| s.success()) {
+                killed = true;
+            }
+        }
+    }
+    Ok(killed)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn kill_gitx_on_port_sync(port: u16, self_pid: u32) -> Result<bool> {
+    let out = std::process::Command::new("lsof")
+        .args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-t"])
+        .output();
+    let Ok(out) = out else {
+        return Ok(false);
+    };
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let mut killed = false;
+    for raw in stdout.lines() {
+        let Ok(pid) = raw.trim().parse::<u32>() else {
+            continue;
+        };
+        if pid == self_pid {
+            continue;
+        }
+        let ps = std::process::Command::new("ps")
+            .args(["-p", &pid.to_string(), "-o", "comm="])
+            .output();
+        let Ok(ps_out) = ps else {
+            continue;
+        };
+        let comm = String::from_utf8_lossy(&ps_out.stdout);
+        let base = comm.trim().rsplit('/').next().unwrap_or("");
+        if base.eq_ignore_ascii_case("gitx") {
+            let status = std::process::Command::new("kill")
+                .args(["-TERM", &pid.to_string()])
+                .status();
+            if status.is_ok_and(|s| s.success()) {
+                killed = true;
+            }
+        }
+    }
+    Ok(killed)
+}
+
+pub fn parse_windows_netstat_pids(stdout: &str, port: u16, self_pid: u32) -> Vec<u32> {
+    let suffix = format!(":{port}");
+    let mut pids = Vec::new();
+    for line in stdout.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 5 {
+            continue;
+        }
+        if !cols[0].eq_ignore_ascii_case("TCP") {
+            continue;
+        }
+        let local_addr = cols[1];
+        if !local_addr.ends_with(&suffix) {
+            continue;
+        }
+        let foreign_addr = cols[2];
+        let is_listening = matches!(foreign_addr, "0.0.0.0:0" | "[::]:0" | "*:*")
+            || cols[3].eq_ignore_ascii_case("LISTENING");
+        if !is_listening {
+            continue;
+        }
+        if let Ok(pid) = cols[4].parse::<u32>()
+            && pid != 0
+            && pid != self_pid
+            && !pids.contains(&pid)
+        {
+            pids.push(pid);
+        }
+    }
+    pids
+}
+
+pub fn is_gitx_tasklist_output(output: &str) -> bool {
+    output.lines().any(|line| {
+        let trimmed = line.trim();
+        let name = trimmed.split(',').next().unwrap_or("").trim_matches('"');
+        name.eq_ignore_ascii_case("gitx.exe") || name.eq_ignore_ascii_case("gitx")
+    })
 }
 
 pub async fn start_server(

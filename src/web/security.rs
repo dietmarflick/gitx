@@ -194,12 +194,13 @@ pub async fn security_middleware(req: Request, next: Next) -> Response {
         HeaderValue::from_static("no-referrer"),
     );
     resp_headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
-    resp_headers.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'",
-        ),
-    );
+    resp_headers
+        .entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert_with(|| {
+            HeaderValue::from_static(
+                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'",
+            )
+        });
     resp
 }
 

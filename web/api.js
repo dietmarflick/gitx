@@ -48,6 +48,24 @@ export function getFile({ source, path, oid = '' }) {
   return fetchJson(`/api/file?${params}`);
 }
 
+export function rawUrl({ source, path, oid = '' }) {
+  const params = new URLSearchParams({ source, path });
+  if (oid) params.set('oid', oid);
+  return `/api/raw?${params}`;
+}
+
+export async function getRawText({ source, path, oid = '' }) {
+  const res = await fetch(rawUrl({ source, path, oid }), { credentials: 'same-origin' });
+  if (res.status === 401) {
+    throw new Error('Session unauthorized. Reopen the full URL printed by gitx.');
+  }
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    throw new Error(text || `Request failed (${res.status})`);
+  }
+  return res.text();
+}
+
 export function getConfig() {
   return fetchJson('/api/config');
 }

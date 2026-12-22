@@ -52,6 +52,10 @@ struct Cli {
     /// Disable token authentication for the web UI (still loopback-only)
     #[arg(short = 'n', long = "no-auth")]
     no_auth: bool,
+
+    /// Kill any existing gitx instance listening on the same port
+    #[arg(short = 'k', long = "force-kill")]
+    force_kill: bool,
 }
 
 fn expand_combined_web_flags(args: impl IntoIterator<Item = String>) -> Vec<String> {
@@ -61,9 +65,9 @@ fn expand_combined_web_flags(args: impl IntoIterator<Item = String>) -> Vec<Stri
             && !chars.starts_with('-')
             && chars.len() >= 2
             && chars.contains('w')
-            && chars.chars().all(|c| matches!(c, 'w' | 'l' | 'n'))
+            && chars.chars().all(|c| matches!(c, 'w' | 'l' | 'n' | 'k'))
         {
-            // Place `-l`/`-n` before `-w` so `-wln 9000` still binds `9000` as `-w`'s port.
+            // Place `-l`/`-n`/`-k` before `-w` so `-wln 9000` still binds `9000` as `-w`'s port.
             for c in chars.chars() {
                 if c != 'w' {
                     out.push(format!("-{c}"));
@@ -137,6 +141,12 @@ async fn main() -> Result<()> {
     let git = GitService::discover(&cwd).await.ok().flatten();
 
     if let Some(port) = cli.web {
+        if cli.force_kill
+            && port != 0
+            && let Err(err) = gitx::web::kill_existing_gitx_on_port(port).await
+        {
+            eprintln!("Warning: failed to stop existing gitx on port {port}: {err}");
+        }
         let mut handle = gitx::web::start_server(cwd, git, port, !cli.no_auth).await?;
         println!("gitx web UI:");
         println!("{}", handle.url());
