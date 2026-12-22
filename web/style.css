@@ -977,8 +977,8 @@ html, body {
 }
 
 .md-viewer {
-  max-width: 920px;
-  margin: 0 auto;
+  max-width: none;
+  margin: 0;
   padding: 24px 28px 48px;
   color: var(--text);
   line-height: 1.65;
