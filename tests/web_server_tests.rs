@@ -4,7 +4,10 @@ use std::process::Command;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use gitx::config::{GitxConfig, MAX_FONT_SIZE, MIN_FONT_SIZE};
+use gitx::config::{
+    DEFAULT_LIST_SPACING, FontFamily, GitxConfig, MAX_FONT_SIZE, MAX_LIST_SPACING, MIN_FONT_SIZE,
+    MIN_LIST_SPACING, PullStrategy, ThemeMode,
+};
 use gitx::git::GitService;
 use gitx::web::security::{
     is_allowed_host, is_allowed_origin, resolve_safe_repo_path, validate_rel_path,
@@ -119,16 +122,44 @@ fn config_parses_clamps_and_saves_font_size() {
     let dir = tempfile::tempdir().unwrap();
     let cfg_path = dir.path().join(".gitx.conf");
 
-    let cfg = GitxConfig { font_size: 16 };
+    let cfg = GitxConfig {
+        font_size: 16,
+        list_spacing: 2,
+        font_family: FontFamily::Jetbrains,
+        theme: ThemeMode::Light,
+        pull_strategy: PullStrategy::Rebase,
+    };
     cfg.save_to(&cfg_path).unwrap();
-    assert_eq!(GitxConfig::load_from(&cfg_path).font_size, 16);
+    let loaded = GitxConfig::load_from(&cfg_path);
+    assert_eq!(loaded.font_size, 16);
+    assert_eq!(loaded.list_spacing, 2);
+    assert_eq!(loaded.font_family, FontFamily::Jetbrains);
+    assert_eq!(loaded.theme, ThemeMode::Light);
+    assert_eq!(loaded.pull_strategy, PullStrategy::Rebase);
+
+    // Backwards-compatible legacy config with only font_size
+    let legacy = GitxConfig::parse("# comment\nfont_size = 4\n");
+    assert_eq!(legacy.font_size, MIN_FONT_SIZE);
+    assert_eq!(legacy.list_spacing, DEFAULT_LIST_SPACING);
+    assert_eq!(legacy.font_family, FontFamily::SystemMono);
+    assert_eq!(legacy.theme, ThemeMode::Dark);
+    assert_eq!(legacy.pull_strategy, PullStrategy::FfOnly);
 
     assert_eq!(
-        GitxConfig::parse("# comment\nfont_size = 4\n").font_size,
-        MIN_FONT_SIZE
+        GitxConfig::parse("list_spacing=99\n").list_spacing,
+        MAX_LIST_SPACING
     );
+    assert_eq!(
+        GitxConfig::parse("list_spacing=0\n").list_spacing,
+        MIN_LIST_SPACING
+    );
+
     assert_eq!(GitxConfig::parse("font_size=99\n").font_size, MAX_FONT_SIZE);
     assert_eq!(GitxConfig::parse("invalid").font_size, 14);
+    assert_eq!(
+        GitxConfig::parse("theme=light\npull_strategy=merge\n").pull_strategy,
+        PullStrategy::Merge
+    );
 }
 
 #[tokio::test]

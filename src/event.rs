@@ -4,8 +4,8 @@ use crossterm::event::Event as CrosstermEvent;
 
 use crate::explore::ExploreFileEntry;
 use crate::git::{
-    CommitEntry, CommitFileChange, DiffDocument, EditorFileDocument, GitService, RepoStatus,
-    TreeRow,
+    BranchEntry, CommitEntry, CommitFileChange, DiffDocument, EditorFileDocument, GitService,
+    PrListResponse, RepoStatus, TreeRow,
 };
 use crate::web::ServerHandle;
 
@@ -42,6 +42,18 @@ pub enum AppEvent {
     ExploreLoaded {
         request_id: u64,
         result: Result<Vec<ExploreFileEntry>, String>,
+    },
+    BranchesLoaded {
+        request_id: u64,
+        result: Result<Vec<BranchEntry>, String>,
+    },
+    GitActionFinished {
+        label: String,
+        result: Result<String, String>,
+    },
+    PrsLoaded {
+        request_id: u64,
+        result: PrListResponse,
     },
     ShellLine {
         block_id: usize,

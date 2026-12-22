@@ -16,8 +16,9 @@ use tokio_stream::wrappers::BroadcastStream;
 use crate::config::GitxConfig;
 use crate::explore::{ExploreFileEntry, compute_display_prefix, load_explore_entries};
 use crate::git::{
-    CommitEntry, CommitFileChange, DiffDocument, DiffSource, EditorFileDocument, RepoStatus,
-    TreeRow, WorkingChange, WorkingChangeGroup, load_local_editor_file,
+    BranchEntry, CommitEntry, CommitFileChange, DiffDocument, DiffSource, EditorFileDocument,
+    PrListResponse, RepoStatus, TreeRow, WorkingChange, WorkingChangeGroup,
+    branches::validate_branch_name, load_local_editor_file,
 };
 
 use super::WebState;
@@ -109,6 +110,9 @@ pub struct CommitsQuery {
     pub skip: Option<usize>,
     pub limit: Option<usize>,
     pub file: Option<String>,
+    #[serde(rename = "ref")]
+    pub git_ref: Option<String>,
+    pub base: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -136,10 +140,25 @@ pub async fn get_commits(
         _ => None,
     };
 
-    let mut commits = svc
-        .list_commits(limit + 1, skip, file_filter.as_deref())
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let mut commits = match q.git_ref.as_deref() {
+        Some(r) if !r.is_empty() => {
+            validate_branch_name(r).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+            let base = match q.base.as_deref() {
+                Some(b) if !b.is_empty() => {
+                    validate_branch_name(b).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+                    Some(b)
+                }
+                _ => None,
+            };
+            svc.list_commits_for_ref(r, base, limit + 1, skip, file_filter.as_deref())
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        }
+        _ => svc
+            .list_commits(limit + 1, skip, file_filter.as_deref())
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
+    };
     let has_more = commits.len() > limit;
     if has_more {
         commits.truncate(limit);
@@ -423,9 +442,144 @@ pub async fn update_config(
     Json(mut cfg): Json<GitxConfig>,
 ) -> Result<Json<GitxConfig>, (StatusCode, String)> {
     cfg.font_size = GitxConfig::clamp_font_size(cfg.font_size);
+    cfg.list_spacing = GitxConfig::clamp_list_spacing(cfg.list_spacing);
     cfg.save()
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(cfg))
+}
+
+#[derive(Debug, Serialize)]
+pub struct BranchesResponse {
+    pub in_repo: bool,
+    pub can_mutate: bool,
+    pub blocked_reason: Option<String>,
+    pub current_branch: String,
+    pub pull_strategy: crate::config::PullStrategy,
+    pub branches: Vec<BranchEntry>,
+}
+
+pub async fn get_branches(
+    State(state): State<WebState>,
+) -> Result<Json<BranchesResponse>, (StatusCode, String)> {
+    let pull_strategy = GitxConfig::load().pull_strategy;
+    let Some(svc) = &state.git else {
+        return Ok(Json(BranchesResponse {
+            in_repo: false,
+            can_mutate: false,
+            blocked_reason: Some("Not inside a Git repository.".to_string()),
+            current_branch: String::new(),
+            pull_strategy,
+            branches: Vec::new(),
+        }));
+    };
+    let status = svc
+        .status()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let blocked_reason = status.can_switch_or_sync().err();
+    let can_mutate = blocked_reason.is_none();
+    let branches = svc
+        .list_branches()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(BranchesResponse {
+        in_repo: true,
+        can_mutate,
+        blocked_reason,
+        current_branch: status.branch_display(),
+        pull_strategy,
+        branches,
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SwitchBranchRequest {
+    pub name: String,
+    #[serde(default)]
+    pub is_remote: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct GitActionResponse {
+    pub ok: bool,
+    pub message: String,
+}
+
+pub async fn switch_branch(
+    State(state): State<WebState>,
+    Json(req): Json<SwitchBranchRequest>,
+) -> Result<Json<GitActionResponse>, (StatusCode, String)> {
+    validate_branch_name(&req.name).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let Some(svc) = &state.git else {
+        return Err((StatusCode::BAD_REQUEST, "Not a git repository".to_string()));
+    };
+    let status = svc
+        .status()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if let Err(reason) = status.can_switch_or_sync() {
+        return Err((StatusCode::CONFLICT, reason));
+    }
+    let message = svc
+        .switch_branch(&req.name, req.is_remote)
+        .await
+        .map_err(|e| (StatusCode::CONFLICT, e))?;
+    let _ = state.changes_tx.send(());
+    Ok(Json(GitActionResponse { ok: true, message }))
+}
+
+pub async fn git_fetch(
+    State(state): State<WebState>,
+) -> Result<Json<GitActionResponse>, (StatusCode, String)> {
+    let Some(svc) = &state.git else {
+        return Err((StatusCode::BAD_REQUEST, "Not a git repository".to_string()));
+    };
+    let status = svc
+        .status()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if let Err(reason) = status.can_switch_or_sync() {
+        return Err((StatusCode::CONFLICT, reason));
+    }
+    let message = svc
+        .fetch()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let _ = state.changes_tx.send(());
+    Ok(Json(GitActionResponse { ok: true, message }))
+}
+
+pub async fn git_pull(
+    State(state): State<WebState>,
+) -> Result<Json<GitActionResponse>, (StatusCode, String)> {
+    let Some(svc) = &state.git else {
+        return Err((StatusCode::BAD_REQUEST, "Not a git repository".to_string()));
+    };
+    let status = svc
+        .status()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if let Err(reason) = status.can_switch_or_sync() {
+        return Err((StatusCode::CONFLICT, reason));
+    }
+    let strategy = GitxConfig::load().pull_strategy;
+    let message = svc
+        .pull(strategy)
+        .await
+        .map_err(|e| (StatusCode::CONFLICT, e))?;
+    let _ = state.changes_tx.send(());
+    Ok(Json(GitActionResponse { ok: true, message }))
+}
+
+pub async fn get_prs(State(state): State<WebState>) -> Json<PrListResponse> {
+    let Some(svc) = &state.git else {
+        return Json(PrListResponse::error(
+            None,
+            crate::git::PrErrorKind::UnsupportedRemote,
+            "Not inside a Git repository.",
+        ));
+    };
+    Json(svc.list_open_prs().await)
 }
 
 pub async fn get_events(

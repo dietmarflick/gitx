@@ -254,3 +254,137 @@ async fn explore_entries_cover_clean_modified_deleted_added_untracked_and_non_re
     assert_eq!(plain_entries[0].rel_path, "sub/hello.txt");
     assert_eq!(plain_entries[0].status, ExploreStatus::Clean);
 }
+
+#[test]
+fn branch_name_validation_and_parsing() {
+    use gitx::git::branches::{parse_branches_output, validate_branch_name};
+
+    assert!(validate_branch_name("main").is_ok());
+    assert!(validate_branch_name("feature/login-form").is_ok());
+    assert!(validate_branch_name("origin/release-1.0").is_ok());
+    assert!(validate_branch_name("").is_err());
+    assert!(validate_branch_name("-b").is_err());
+    assert!(validate_branch_name("foo..bar").is_err());
+    assert!(validate_branch_name("foo bar").is_err());
+    assert!(validate_branch_name("bad.lock").is_err());
+
+    let sample = "\x1erefs/heads/main\x1fmain\x1fabc1234\x1f*\x1forigin/main\x1f[ahead 2, behind 1]\x1f2 hours ago\x1fInitial\x1f\n\
+                  \x1erefs/remotes/origin/HEAD\x1forigin/HEAD\x1fabc1234\x1f\x1f\x1f\x1f2 hours ago\x1fInitial\x1frefs/remotes/origin/main\n\
+                  \x1erefs/remotes/origin/feat\x1forigin/feat\x1fdef5678\x1f\x1f\x1f\x1f1 day ago\x1fFeature work\x1f\n";
+    let parsed = parse_branches_output(sample);
+    assert_eq!(parsed.len(), 2);
+    assert!(parsed[0].is_current);
+    assert_eq!(parsed[0].ahead, 2);
+    assert_eq!(parsed[0].behind, 1);
+    assert!(parsed[1].is_remote);
+    assert_eq!(parsed[1].name, "origin/feat");
+}
+
+#[test]
+fn pr_provider_detection_parsing_and_safety() {
+    use gitx::git::prs::{
+        PrErrorKind, PrProvider, classify_az_error, classify_gh_error, detect_pr_provider,
+        is_safe_http_url, parse_az_prs_json, parse_gh_prs_json,
+    };
+
+    assert_eq!(
+        detect_pr_provider("https://github.com/org/repo.git"),
+        Some(PrProvider::GitHub)
+    );
+    assert_eq!(
+        detect_pr_provider("git@github.com:org/repo.git"),
+        Some(PrProvider::GitHub)
+    );
+    assert_eq!(
+        detect_pr_provider("https://dev.azure.com/org/proj/_git/repo"),
+        Some(PrProvider::AzureDevOps)
+    );
+    assert_eq!(
+        detect_pr_provider("git@ssh.dev.azure.com:v3/org/proj/repo"),
+        Some(PrProvider::AzureDevOps)
+    );
+    assert_eq!(detect_pr_provider("https://gitlab.com/org/repo.git"), None);
+
+    assert!(is_safe_http_url("https://github.com/org/repo/pull/1"));
+    assert!(is_safe_http_url("http://localhost:8080/pr/1"));
+    assert!(!is_safe_http_url("javascript:alert(1)"));
+    assert!(!is_safe_http_url("file:///etc/passwd"));
+
+    assert_eq!(
+        classify_gh_error("To get started with GitHub CLI, please run:  gh auth login"),
+        PrErrorKind::NotAuthenticated
+    );
+    assert_eq!(
+        classify_az_error("Please run 'az login' to setup account."),
+        PrErrorKind::NotAuthenticated
+    );
+
+    let gh_json = r#"[{"number":42,"title":"Add PR view","author":{"login":"octocat"},"headRefName":"feat/prs","baseRefName":"main","isDraft":false,"url":"https://github.com/org/repo/pull/42","updatedAt":"2026-12-22T12:00:00Z","state":"OPEN","reviewDecision":"APPROVED","body":"Details here"}]"#;
+    let gh_prs = parse_gh_prs_json(gh_json).unwrap();
+    assert_eq!(gh_prs.len(), 1);
+    assert_eq!(gh_prs[0].number, 42);
+    assert_eq!(gh_prs[0].author, "octocat");
+    assert_eq!(gh_prs[0].review_decision.as_deref(), Some("APPROVED"));
+
+    let az_json = r#"[{"pullRequestId":7,"title":"Fix build","createdBy":{"displayName":"Alice"},"sourceRefName":"refs/heads/fix/build","targetRefName":"refs/heads/main","isDraft":true,"status":"active","creationDate":"2026-12-20T09:00:00Z","description":"Build fix","repository":{"webUrl":"https://dev.azure.com/org/proj/_git/repo"}}]"#;
+    let az_prs = parse_az_prs_json(az_json, None).unwrap();
+    assert_eq!(az_prs.len(), 1);
+    assert_eq!(az_prs[0].number, 7);
+    assert_eq!(az_prs[0].source_branch, "fix/build");
+    assert_eq!(az_prs[0].target_branch, "main");
+    assert!(az_prs[0].is_draft);
+    assert_eq!(
+        az_prs[0].url,
+        "https://dev.azure.com/org/proj/_git/repo/pullrequest/7"
+    );
+}
+
+#[tokio::test]
+async fn branch_switch_fetch_pull_gated_on_clean_status() {
+    use gitx::config::PullStrategy;
+
+    let remote_dir = TempDir::new().unwrap();
+    let remote = remote_dir.path();
+    run_git(remote, &["init", "--bare", "-b", "main"]);
+
+    let repo_dir = TempDir::new().unwrap();
+    let root = repo_dir.path();
+    run_git(root, &["init", "-b", "main"]);
+    run_git(root, &["config", "user.name", "Tester"]);
+    run_git(root, &["config", "user.email", "tester@example.com"]);
+    fs::write(root.join("README.md"), "hello\n").unwrap();
+    run_git(root, &["add", "."]);
+    run_git(root, &["commit", "-m", "init"]);
+    run_git(
+        root,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    run_git(root, &["push", "-u", "origin", "main"]);
+    run_git(root, &["checkout", "-b", "feature/test"]);
+    fs::write(root.join("feat.txt"), "feat\n").unwrap();
+    run_git(root, &["add", "."]);
+    run_git(root, &["commit", "-m", "feature commit"]);
+    run_git(root, &["checkout", "main"]);
+
+    let git = GitService::discover(root).await.unwrap().unwrap();
+    assert!(git.status().await.unwrap().can_switch_or_sync().is_ok());
+
+    let branches = git.list_branches().await.unwrap();
+    assert!(branches.iter().any(|b| b.name == "main" && b.is_current));
+    assert!(branches.iter().any(|b| b.name == "feature/test" && !b.is_current));
+    assert!(branches.iter().any(|b| b.name == "origin/main" && b.is_remote));
+
+    // Dirty tree blocks switch, fetch, and pull
+    fs::write(root.join("dirty.txt"), "untracked\n").unwrap();
+    assert!(git.switch_branch("feature/test", false).await.is_err());
+    assert!(git.fetch().await.is_err());
+    assert!(git.pull(PullStrategy::FfOnly).await.is_err());
+
+    // Clean tree allows switch, fetch, and pull
+    fs::remove_file(root.join("dirty.txt")).unwrap();
+    assert!(git.switch_branch("feature/test", false).await.is_ok());
+    assert_eq!(git.status().await.unwrap().branch, "feature/test");
+    assert!(git.switch_branch("main", false).await.is_ok());
+    assert!(git.fetch().await.is_ok());
+    assert!(git.pull(PullStrategy::FfOnly).await.is_ok());
+}

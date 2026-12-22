@@ -12,7 +12,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware;
 use axum::response::{Html, IntoResponse, Redirect, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use serde::Deserialize;
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -169,6 +169,11 @@ pub fn build_router(state: WebState) -> Router {
         .route("/status", get(api::get_status))
         .route("/changes", get(api::get_changes))
         .route("/explore", get(api::get_explore))
+        .route("/branches", get(api::get_branches))
+        .route("/branches/switch", post(api::switch_branch))
+        .route("/git/fetch", post(api::git_fetch))
+        .route("/git/pull", post(api::git_pull))
+        .route("/prs", get(api::get_prs))
         .route("/commits", get(api::get_commits))
         .route("/commits/{oid}/files", get(api::get_commit_files))
         .route("/tree", get(api::get_tree))

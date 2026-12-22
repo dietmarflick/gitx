@@ -81,30 +81,7 @@ fn expand_combined_web_flags(args: impl IntoIterator<Item = String>) -> Vec<Stri
     out
 }
 
-fn open_default_browser(url: &str) -> std::io::Result<()> {
-    #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new("rundll32")
-            .args(["url.dll,FileProtocolHandler", url])
-            .spawn()?;
-        Ok(())
-    }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open").arg(url).spawn()?;
-        Ok(())
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        let opener = if std::env::var_os("TERMUX_VERSION").is_some() {
-            "termux-open-url"
-        } else {
-            "xdg-open"
-        };
-        std::process::Command::new(opener).arg(url).spawn()?;
-        Ok(())
-    }
-}
+use gitx::open_default_browser;
 
 struct TerminalCleanup;
 

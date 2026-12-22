@@ -13,14 +13,16 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::commands::{SlashCommand, SlashCommandId, filter_commands, match_exact_command};
+use crate::config::GitxConfig;
 use crate::event::AppEvent;
 use crate::explore::{
     ExploreFileEntry, ExploreRow, ExploreStatus, all_dir_paths, build_visible_rows,
     compute_display_prefix, default_expanded_dirs, load_explore_entries,
 };
 use crate::git::{
-    CommitEntry, CommitFileChange, DiffDocument, DiffSource, EditorFileDocument, GitService,
-    RepoStatus, TreeRow, WorkingChange, WorkingChangeGroup, load_local_editor_file,
+    BranchEntry, CommitEntry, CommitFileChange, DiffDocument, DiffSource, EditorFileDocument,
+    GitService, PrEntry, PrErrorKind, PrListResponse, PrProvider, RepoStatus, TreeRow,
+    WorkingChange, WorkingChangeGroup, is_safe_http_url, load_local_editor_file,
 };
 use crate::shell::{ansi_line_to_owned, parse_cd_command, resolve_cd_path, spawn_shell_command};
 use crate::theme::LayoutProfile;
@@ -49,7 +51,54 @@ pub enum ViewFrame {
     CommitFiles(CommitFilesState),
     WorkingChanges(WorkingChangesState),
     Explore(Box<ExploreState>),
+    Branches(BranchListState),
+    Prs(PrListState),
+    PrDetail(Box<PrDetailState>),
     FileDiff(Box<FileDiffState>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchListState {
+    pub branches: Vec<BranchEntry>,
+    pub selected: usize,
+    pub scroll_offset: usize,
+    pub loading: bool,
+    pub action_in_flight: bool,
+    pub error: Option<String>,
+    pub request_id: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrListState {
+    pub provider: Option<PrProvider>,
+    pub prs: Vec<PrEntry>,
+    pub closed_prs: Vec<PrEntry>,
+    pub error_kind: Option<PrErrorKind>,
+    pub message: Option<String>,
+    pub selected: usize,
+    pub scroll_offset: usize,
+    pub loading: bool,
+    pub request_id: u64,
+}
+
+impl PrListState {
+    pub fn total_count(&self) -> usize {
+        self.prs.len() + self.closed_prs.len()
+    }
+
+    pub fn get_pr(&self, idx: usize) -> Option<&PrEntry> {
+        if idx < self.prs.len() {
+            self.prs.get(idx)
+        } else {
+            self.closed_prs.get(idx - self.prs.len())
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrDetailState {
+    pub pr: PrEntry,
+    pub scroll_offset: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -380,6 +429,8 @@ pub struct LayoutRects {
     pub view_mode_button: Option<Rect>,
     pub next_change_button: Option<Rect>,
     pub fold_all_button: Option<Rect>,
+    pub pr_refresh_button: Option<Rect>,
+    pub pr_open_button: Option<Rect>,
     pub menu_button: Option<Rect>,
     pub slash_menu: Option<Rect>,
     pub slash_menu_rows: Vec<(u16, usize)>,
@@ -429,6 +480,7 @@ pub struct App {
     next_request_id: u64,
     refresh_in_flight: bool,
     refresh_pending: bool,
+    pub action_in_flight: bool,
     touch_drag: Option<DragState>,
     last_click: Option<ClickRecord>,
 }
@@ -462,6 +514,7 @@ impl App {
             next_request_id: 1,
             refresh_in_flight: false,
             refresh_pending: false,
+            action_in_flight: false,
             touch_drag: None,
             last_click: None,
         }
@@ -483,6 +536,9 @@ impl App {
                     FileViewMode::Editor => s.loading || s.editor_loading,
                 },
                 ViewFrame::Explore(s) => s.loading,
+                ViewFrame::Branches(s) => s.loading || s.action_in_flight,
+                ViewFrame::Prs(s) => s.loading,
+                ViewFrame::PrDetail(_) => false,
                 ViewFrame::WorkingChanges(_) => false,
             };
         }
@@ -548,6 +604,31 @@ impl App {
             }
             AppEvent::ExploreLoaded { request_id, result } => {
                 self.apply_explore_loaded(request_id, result);
+            }
+            AppEvent::BranchesLoaded { request_id, result } => {
+                self.apply_branches_loaded(request_id, result);
+            }
+            AppEvent::GitActionFinished { label, result } => {
+                self.action_in_flight = false;
+                if let WorkspaceMode::Interactive(stack) = &mut self.workspace_mode {
+                    for frame in stack.iter_mut() {
+                        if let ViewFrame::Branches(s) = frame {
+                            s.action_in_flight = false;
+                        }
+                    }
+                }
+                match result {
+                    Ok(msg) => {
+                        self.status_message = Some(msg);
+                    }
+                    Err(err) => {
+                        self.status_message = Some(format!("{label} failed: {err}"));
+                    }
+                }
+                self.trigger_live_refresh();
+            }
+            AppEvent::PrsLoaded { request_id, result } => {
+                self.apply_prs_loaded(request_id, result);
             }
             AppEvent::ShellLine {
                 block_id,
@@ -666,6 +747,24 @@ impl App {
                             }
                             ensure_visible(s.selected, &mut s.scroll_offset, body_height);
                         }
+                        ViewFrame::Branches(s) => {
+                            if !s.branches.is_empty() {
+                                s.selected = s.selected.min(s.branches.len() - 1);
+                            } else {
+                                s.selected = 0;
+                            }
+                            ensure_visible(s.selected, &mut s.scroll_offset, body_height);
+                        }
+                        ViewFrame::Prs(s) => {
+                            let total = s.total_count();
+                            if total > 0 {
+                                s.selected = s.selected.min(total - 1);
+                            } else {
+                                s.selected = 0;
+                            }
+                            ensure_visible(s.selected, &mut s.scroll_offset, body_height);
+                        }
+                        ViewFrame::PrDetail(_) => {}
                         ViewFrame::FileDiff(s) => {
                             let max_diff = s.total_lines.saturating_sub(body_height);
                             s.scroll_offset = s.scroll_offset.min(max_diff);
@@ -821,6 +920,22 @@ impl App {
                         });
                     });
                 }
+                ViewFrame::Branches(s) if !s.loading => {
+                    if let Some(git) = self.git.clone() {
+                        let req = self.next_request_id;
+                        self.next_request_id += 1;
+                        s.request_id = req;
+                        let tx = self.app_tx.clone();
+                        tokio::spawn(async move {
+                            let res = git.list_branches().await.map_err(|e| e.to_string());
+                            let _ = tx.send(AppEvent::BranchesLoaded {
+                                request_id: req,
+                                result: res,
+                            });
+                        });
+                    }
+                }
+                // Deliberately do NOT reload ViewFrame::Prs or ViewFrame::PrDetail on RepoChanged.
                 _ => {}
             }
         }
@@ -1264,7 +1379,10 @@ impl App {
             KeyCode::Char('v') => self.handle_v_key(),
             KeyCode::Char('c') => self.toggle_explore_fold_all(body_h),
             KeyCode::Char('n') => self.jump_change_anchor(true),
-            KeyCode::Char('p') => self.jump_change_anchor(false),
+            KeyCode::Char('p') => self.handle_p_key(),
+            KeyCode::Char('f') => self.handle_f_key(),
+            KeyCode::Char('r') => self.handle_r_key(),
+            KeyCode::Char('o') => self.handle_o_key(),
             KeyCode::Char('w') => self.toggle_diff_wrap(),
             KeyCode::Char('/') => {
                 self.focus = FocusTarget::Prompt;
@@ -1375,6 +1493,10 @@ impl App {
             SlashCommandId::Commits => self.open_commits(None),
             SlashCommandId::Tree => self.open_tree(),
             SlashCommandId::Changes => self.open_changes(),
+            SlashCommandId::Branches => self.open_branches(),
+            SlashCommandId::Fetch => self.trigger_fetch(),
+            SlashCommandId::Pull => self.trigger_pull(),
+            SlashCommandId::Prs => self.open_prs(),
             SlashCommandId::Explore => self.open_explore(),
             SlashCommandId::Web => self.start_web_server(crate::web::DEFAULT_PORT),
             SlashCommandId::Clear => {
@@ -1391,7 +1513,7 @@ impl App {
                 self.shell.next_block_id += 1;
                 let help_lines = vec![
                     Line::raw(
-                        "Slash commands: /commits, /tree, /changes, /explore, /web [port], /clear, /help, /quit",
+                        "Slash commands: /commits, /tree, /changes, /branches, /fetch, /pull, /prs, /explore, /web [port], /clear, /help, /quit",
                     ),
                     Line::raw(
                         "Navigation:     Up/Down move | Enter open | Left/Right fold | c fold all | Esc back",
@@ -1464,6 +1586,307 @@ impl App {
                 }
             }
         });
+    }
+
+    fn handle_p_key(&mut self) {
+        if let WorkspaceMode::Interactive(stack) = &self.workspace_mode
+            && matches!(stack.last(), Some(ViewFrame::Branches(_)))
+        {
+            self.trigger_pull();
+            return;
+        }
+        self.jump_change_anchor(false);
+    }
+
+    fn handle_f_key(&mut self) {
+        if let WorkspaceMode::Interactive(stack) = &self.workspace_mode
+            && matches!(stack.last(), Some(ViewFrame::Branches(_)))
+        {
+            self.trigger_fetch();
+        }
+    }
+
+    fn handle_r_key(&mut self) {
+        if let WorkspaceMode::Interactive(stack) = &self.workspace_mode
+            && matches!(stack.last(), Some(ViewFrame::Prs(_)))
+        {
+            self.refresh_prs();
+        }
+    }
+
+    fn handle_o_key(&mut self) {
+        let url = match &self.workspace_mode {
+            WorkspaceMode::Interactive(stack) => match stack.last() {
+                Some(ViewFrame::PrDetail(s)) => Some(s.pr.url.clone()),
+                Some(ViewFrame::Prs(s)) => s.get_pr(s.selected).map(|p| p.url.clone()),
+                _ => None,
+            },
+            WorkspaceMode::ShellStream => None,
+        };
+        let Some(url) = url else {
+            return;
+        };
+        if !is_safe_http_url(&url) {
+            self.status_message = Some("No valid web URL for this PR.".to_string());
+            return;
+        }
+        match crate::open_default_browser(&url) {
+            Ok(()) => self.status_message = Some("Opened PR in browser.".to_string()),
+            Err(err) => self.status_message = Some(format!("Failed to open browser: {err}")),
+        }
+    }
+
+    pub fn open_branches(&mut self) {
+        let req_id = self.alloc_request_id();
+        let frame = ViewFrame::Branches(BranchListState {
+            branches: Vec::new(),
+            selected: 0,
+            scroll_offset: 0,
+            loading: self.git.is_some(),
+            action_in_flight: false,
+            error: if self.git.is_none() {
+                Some("Not inside a Git repository.".to_string())
+            } else {
+                None
+            },
+            request_id: req_id,
+        });
+        self.workspace_mode = WorkspaceMode::Interactive(vec![frame]);
+        self.focus = FocusTarget::Workspace;
+
+        let Some(git) = self.git.clone() else {
+            return;
+        };
+        let tx = self.app_tx.clone();
+        tokio::spawn(async move {
+            let res = git.list_branches().await.map_err(|e| e.to_string());
+            let _ = tx.send(AppEvent::BranchesLoaded {
+                request_id: req_id,
+                result: res,
+            });
+        });
+    }
+
+    fn apply_branches_loaded(&mut self, request_id: u64, result: Result<Vec<BranchEntry>, String>) {
+        let WorkspaceMode::Interactive(stack) = &mut self.workspace_mode else {
+            return;
+        };
+        let Some(frame) = stack
+            .iter_mut()
+            .find(|f| matches!(f, ViewFrame::Branches(s) if s.request_id == request_id))
+        else {
+            return;
+        };
+        let ViewFrame::Branches(s) = frame else {
+            return;
+        };
+        s.loading = false;
+        match result {
+            Ok(branches) => {
+                let prev_name = s.branches.get(s.selected).map(|b| b.name.clone());
+                s.branches = branches;
+                s.error = None;
+                if let Some(name) = prev_name
+                    && let Some(pos) = s.branches.iter().position(|b| b.name == name)
+                {
+                    s.selected = pos;
+                } else if !s.branches.is_empty() {
+                    s.selected = s.selected.min(s.branches.len() - 1);
+                } else {
+                    s.selected = 0;
+                }
+            }
+            Err(err) => {
+                s.error = Some(err);
+            }
+        }
+    }
+
+    pub fn trigger_switch_branch(&mut self, name: String, is_remote: bool) {
+        if self.action_in_flight {
+            return;
+        }
+        if let Err(reason) = self.repo_status.can_switch_or_sync() {
+            self.status_message = Some(reason);
+            return;
+        }
+        let Some(git) = self.git.clone() else {
+            self.status_message = Some("Not inside a Git repository.".to_string());
+            return;
+        };
+        self.action_in_flight = true;
+        if let WorkspaceMode::Interactive(stack) = &mut self.workspace_mode
+            && let Some(ViewFrame::Branches(s)) = stack.last_mut()
+        {
+            s.action_in_flight = true;
+        }
+        self.status_message = Some(format!("Switching to {name}..."));
+        let tx = self.app_tx.clone();
+        tokio::spawn(async move {
+            let res = git.switch_branch(&name, is_remote).await;
+            let _ = tx.send(AppEvent::GitActionFinished {
+                label: "Switch".to_string(),
+                result: res,
+            });
+        });
+    }
+
+    pub fn trigger_fetch(&mut self) {
+        if self.action_in_flight {
+            return;
+        }
+        if let Err(reason) = self.repo_status.can_switch_or_sync() {
+            self.status_message = Some(reason);
+            return;
+        }
+        let Some(git) = self.git.clone() else {
+            self.status_message = Some("Not inside a Git repository.".to_string());
+            return;
+        };
+        self.action_in_flight = true;
+        if let WorkspaceMode::Interactive(stack) = &mut self.workspace_mode
+            && let Some(ViewFrame::Branches(s)) = stack.last_mut()
+        {
+            s.action_in_flight = true;
+        }
+        self.status_message = Some("Fetching updates...".to_string());
+        let tx = self.app_tx.clone();
+        tokio::spawn(async move {
+            let res = git.fetch().await;
+            let _ = tx.send(AppEvent::GitActionFinished {
+                label: "Fetch".to_string(),
+                result: res,
+            });
+        });
+    }
+
+    pub fn trigger_pull(&mut self) {
+        if self.action_in_flight {
+            return;
+        }
+        if let Err(reason) = self.repo_status.can_switch_or_sync() {
+            self.status_message = Some(reason);
+            return;
+        }
+        let Some(git) = self.git.clone() else {
+            self.status_message = Some("Not inside a Git repository.".to_string());
+            return;
+        };
+        let strategy = GitxConfig::load().pull_strategy;
+        self.action_in_flight = true;
+        if let WorkspaceMode::Interactive(stack) = &mut self.workspace_mode
+            && let Some(ViewFrame::Branches(s)) = stack.last_mut()
+        {
+            s.action_in_flight = true;
+        }
+        self.status_message = Some(format!("Pulling ({})...", strategy.label()));
+        let tx = self.app_tx.clone();
+        tokio::spawn(async move {
+            let res = git.pull(strategy).await;
+            let _ = tx.send(AppEvent::GitActionFinished {
+                label: "Pull".to_string(),
+                result: res,
+            });
+        });
+    }
+
+    pub fn open_prs(&mut self) {
+        let req_id = self.alloc_request_id();
+        let frame = ViewFrame::Prs(PrListState {
+            provider: None,
+            prs: Vec::new(),
+            closed_prs: Vec::new(),
+            error_kind: None,
+            message: if self.git.is_none() {
+                Some("Not inside a Git repository.".to_string())
+            } else {
+                None
+            },
+            selected: 0,
+            scroll_offset: 0,
+            loading: self.git.is_some(),
+            request_id: req_id,
+        });
+        self.workspace_mode = WorkspaceMode::Interactive(vec![frame]);
+        self.focus = FocusTarget::Workspace;
+
+        let Some(git) = self.git.clone() else {
+            return;
+        };
+        let tx = self.app_tx.clone();
+        tokio::spawn(async move {
+            let res = git.list_open_prs().await;
+            let _ = tx.send(AppEvent::PrsLoaded {
+                request_id: req_id,
+                result: res,
+            });
+        });
+    }
+
+    pub fn refresh_prs(&mut self) {
+        let Some(git) = self.git.clone() else {
+            return;
+        };
+        let req_id = self.alloc_request_id();
+        let WorkspaceMode::Interactive(stack) = &mut self.workspace_mode else {
+            return;
+        };
+        let Some(frame) = stack.iter_mut().find(|f| matches!(f, ViewFrame::Prs(_))) else {
+            return;
+        };
+        let ViewFrame::Prs(s) = frame else {
+            return;
+        };
+        s.loading = true;
+        s.message = None;
+        s.error_kind = None;
+        s.request_id = req_id;
+        let tx = self.app_tx.clone();
+        tokio::spawn(async move {
+            let res = git.list_open_prs().await;
+            let _ = tx.send(AppEvent::PrsLoaded {
+                request_id: req_id,
+                result: res,
+            });
+        });
+    }
+
+    fn apply_prs_loaded(&mut self, request_id: u64, result: PrListResponse) {
+        let WorkspaceMode::Interactive(stack) = &mut self.workspace_mode else {
+            return;
+        };
+        let Some(frame) = stack
+            .iter_mut()
+            .find(|f| matches!(f, ViewFrame::Prs(s) if s.request_id == request_id))
+        else {
+            return;
+        };
+        let ViewFrame::Prs(s) = frame else {
+            return;
+        };
+        s.loading = false;
+        s.provider = result.provider;
+        s.error_kind = result.error_kind;
+        s.message = result.message;
+        s.prs = result.prs;
+        s.closed_prs = result.closed_prs;
+        let total = s.total_count();
+        if total == 0 {
+            s.selected = 0;
+            s.scroll_offset = 0;
+        } else {
+            s.selected = s.selected.min(total - 1);
+        }
+    }
+
+    pub fn open_pr_detail(&mut self, pr: PrEntry) {
+        if let WorkspaceMode::Interactive(stack) = &mut self.workspace_mode {
+            stack.push(ViewFrame::PrDetail(Box::new(PrDetailState {
+                pr,
+                scroll_offset: 0,
+            })));
+            self.focus = FocusTarget::Workspace;
+        }
     }
 
     fn open_commits(&mut self, file_filter: Option<String>) {
@@ -1761,6 +2184,19 @@ impl App {
                         DrillAction::OpenDiff(src)
                     })
                 }
+                Some(ViewFrame::Branches(s)) => {
+                    s.branches
+                        .get(s.selected)
+                        .filter(|b| !b.is_current && !b.is_tag)
+                        .map(|b| DrillAction::SwitchBranch {
+                            name: b.name.clone(),
+                            is_remote: b.is_remote,
+                        })
+                }
+                Some(ViewFrame::Prs(s)) => s
+                    .get_pr(s.selected)
+                    .cloned()
+                    .map(DrillAction::OpenPrDetail),
                 _ => None,
             },
             WorkspaceMode::ShellStream => None,
@@ -1769,6 +2205,10 @@ impl App {
         match action {
             Some(DrillAction::OpenCommitFiles(c)) => self.open_commit_files(c),
             Some(DrillAction::OpenDiff(src)) => self.open_diff(src, file_mode),
+            Some(DrillAction::SwitchBranch { name, is_remote }) => {
+                self.trigger_switch_branch(name, is_remote);
+            }
+            Some(DrillAction::OpenPrDetail(pr)) => self.open_pr_detail(pr),
             None => {}
         }
     }
@@ -2121,6 +2561,28 @@ impl App {
                     s.selected = step_index(s.selected, delta, s.rows.len());
                     ensure_visible(s.selected, &mut s.scroll_offset, body_height);
                 }
+                ViewFrame::Branches(s) => {
+                    if s.branches.is_empty() {
+                        return;
+                    }
+                    s.selected = step_index(s.selected, delta, s.branches.len());
+                    ensure_visible(s.selected, &mut s.scroll_offset, body_height);
+                }
+                ViewFrame::Prs(s) => {
+                    let total = s.total_count();
+                    if total == 0 {
+                        return;
+                    }
+                    s.selected = step_index(s.selected, delta, total);
+                    ensure_visible(s.selected, &mut s.scroll_offset, body_height);
+                }
+                ViewFrame::PrDetail(s) => {
+                    if delta < 0 {
+                        s.scroll_offset = s.scroll_offset.saturating_sub(delta.unsigned_abs());
+                    } else {
+                        s.scroll_offset = s.scroll_offset.saturating_add(delta as usize);
+                    }
+                }
                 ViewFrame::FileDiff(s) => {
                     let (scroll, total) = match s.view_mode {
                         FileViewMode::Diff => (&mut s.scroll_offset, s.total_lines),
@@ -2197,6 +2659,22 @@ impl App {
                     s.selected = if to_start { 0 } else { s.rows.len() - 1 };
                     ensure_visible(s.selected, &mut s.scroll_offset, body_height);
                 }
+            }
+            ViewFrame::Branches(s) => {
+                if !s.branches.is_empty() {
+                    s.selected = if to_start { 0 } else { s.branches.len() - 1 };
+                    ensure_visible(s.selected, &mut s.scroll_offset, body_height);
+                }
+            }
+            ViewFrame::Prs(s) => {
+                let total = s.total_count();
+                if total > 0 {
+                    s.selected = if to_start { 0 } else { total - 1 };
+                    ensure_visible(s.selected, &mut s.scroll_offset, body_height);
+                }
+            }
+            ViewFrame::PrDetail(s) => {
+                s.scroll_offset = if to_start { 0 } else { usize::MAX / 2 };
             }
             ViewFrame::FileDiff(s) => {
                 let (scroll, total) = match s.view_mode {
@@ -2401,6 +2879,20 @@ impl App {
             self.toggle_explore_fold_all(body_h);
             return;
         }
+        if let Some(refresh_rect) = self.layout_rects.pr_refresh_button
+            && rect_contains(refresh_rect, x, y)
+        {
+            self.last_click = None;
+            self.refresh_prs();
+            return;
+        }
+        if let Some(open_rect) = self.layout_rects.pr_open_button
+            && rect_contains(open_rect, x, y)
+        {
+            self.last_click = None;
+            self.handle_o_key();
+            return;
+        }
 
         self.focus = FocusTarget::Workspace;
 
@@ -2494,6 +2986,23 @@ impl App {
                 // Tapping a directory immediately toggles expand/collapse
                 same || is_dir
             }
+            ViewFrame::Branches(s) => {
+                let same = s.selected == idx;
+                if idx < s.branches.len() {
+                    s.selected = idx;
+                    ensure_visible(s.selected, &mut s.scroll_offset, body_h);
+                }
+                same
+            }
+            ViewFrame::Prs(s) => {
+                let same = s.selected == idx;
+                if idx < s.total_count() {
+                    s.selected = idx;
+                    ensure_visible(s.selected, &mut s.scroll_offset, body_h);
+                }
+                same
+            }
+            ViewFrame::PrDetail(_) => false,
             ViewFrame::FileDiff(_) => false,
         }
     }
@@ -2502,6 +3011,8 @@ impl App {
 enum DrillAction {
     OpenCommitFiles(CommitEntry),
     OpenDiff(DiffSource),
+    SwitchBranch { name: String, is_remote: bool },
+    OpenPrDetail(PrEntry),
 }
 
 fn diff_source_for_working_change(c: &WorkingChange) -> DiffSource {

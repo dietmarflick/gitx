@@ -22,9 +22,11 @@ export function getExplore() {
   return fetchJson('/api/explore');
 }
 
-export function getCommits({ skip = 0, limit = 50, file = '' } = {}) {
+export function getCommits({ skip = 0, limit = 50, file = '', ref = '', base = '' } = {}) {
   const params = new URLSearchParams({ skip: String(skip), limit: String(limit) });
   if (file) params.set('file', file);
+  if (ref) params.set('ref', ref);
+  if (base) params.set('base', base);
   return fetchJson(`/api/commits?${params}`);
 }
 
@@ -82,6 +84,52 @@ export async function saveConfig(cfg) {
     throw new Error(text || `Failed to save config (${res.status})`);
   }
   return res.json();
+}
+
+export function getBranches() {
+  return fetchJson('/api/branches');
+}
+
+export async function switchBranch(name, isRemote = false) {
+  const res = await fetch('/api/branches/switch', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, is_remote: Boolean(isRemote) }),
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    throw new Error(text || `Failed to switch branch (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function gitFetch() {
+  const res = await fetch('/api/git/fetch', {
+    method: 'POST',
+    credentials: 'same-origin',
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    throw new Error(text || `Failed to fetch (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function gitPull() {
+  const res = await fetch('/api/git/pull', {
+    method: 'POST',
+    credentials: 'same-origin',
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    throw new Error(text || `Failed to pull (${res.status})`);
+  }
+  return res.json();
+}
+
+export function getPrs() {
+  return fetchJson('/api/prs');
 }
 
 export function subscribeEvents(onChange, onStatus) {

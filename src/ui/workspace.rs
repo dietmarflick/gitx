@@ -216,6 +216,15 @@ fn render_interactive_workspace(
             ViewFrame::Explore(state) => {
                 views::explore::render(frame, body_area, state, app, profile);
             }
+            ViewFrame::Branches(state) => {
+                views::branches::render(frame, body_area, state, app, profile);
+            }
+            ViewFrame::Prs(state) => {
+                views::prs::render_list(frame, body_area, state, app, profile);
+            }
+            ViewFrame::PrDetail(state) => {
+                views::prs::render_detail(frame, body_area, state, profile);
+            }
             ViewFrame::FileDiff(state) => {
                 views::diff::render(frame, body_area, state, profile);
             }
@@ -315,6 +324,48 @@ fn render_interactive_header(frame: &mut Frame, area: Rect, app: &mut App, profi
         }
     }
 
+    let refresh_label = match top {
+        ViewFrame::Prs(_) => Some(if profile.is_compact() {
+            " ↻ "
+        } else {
+            " ↻ Refresh "
+        }),
+        _ => None,
+    };
+    let refresh_w = refresh_label.map(|l| l.width() as u16).unwrap_or(0);
+    if let Some(lbl) = refresh_label {
+        let rx = area.x + back_w + 1;
+        if rx + lbl.width() as u16 <= area.x + area.width {
+            app.layout_rects.pr_refresh_button = Some(Rect {
+                x: rx,
+                y: area.y,
+                width: refresh_w,
+                height: 1,
+            });
+        }
+    }
+
+    let open_label = match top {
+        ViewFrame::PrDetail(s) if !s.pr.url.is_empty() => Some(if profile.is_compact() {
+            " ↗ "
+        } else {
+            " ↗ Open "
+        }),
+        _ => None,
+    };
+    let open_w = open_label.map(|l| l.width() as u16).unwrap_or(0);
+    if let Some(lbl) = open_label {
+        let ox = area.x + back_w + 1;
+        if ox + lbl.width() as u16 <= area.x + area.width {
+            app.layout_rects.pr_open_button = Some(Rect {
+                x: ox,
+                y: area.y,
+                width: open_w,
+                height: 1,
+            });
+        }
+    }
+
     let (title, hint): (String, &str) = match top {
         ViewFrame::Commits(s) => match &s.file_filter {
             Some(path) => (format!("Log: {path}"), "Enter diff • Esc back"),
@@ -339,6 +390,35 @@ fn render_interactive_header(frame: &mut Frame, area: Rect, app: &mut App, profi
                 "Enter view • ←→ fold • c fold all • e edit • Esc close",
             )
         }
+        ViewFrame::Branches(s) => {
+            let label = if s.action_in_flight {
+                "Branches (working...)".to_string()
+            } else {
+                format!("Branches ({})", s.branches.len())
+            };
+            let hint_str = if app.repo_status.can_switch_or_sync().is_ok() {
+                "Enter switch • f fetch • p pull • Esc close"
+            } else {
+                "clean tree required • Esc close"
+            };
+            (label, hint_str)
+        }
+        ViewFrame::Prs(s) => {
+            let prov = s
+                .provider
+                .map(|p| format!(" — {}", p.label()))
+                .unwrap_or_default();
+            let label = if s.loading {
+                format!("Pull Requests{prov} (loading...)")
+            } else {
+                format!("Pull Requests{prov} ({})", s.prs.len())
+            };
+            (label, "Enter details • r refresh • o open • Esc close")
+        }
+        ViewFrame::PrDetail(s) => (
+            format!("PR #{} — {}", s.pr.number, s.pr.title),
+            "o open web • ↑↓ scroll • Esc back",
+        ),
         ViewFrame::FileDiff(s) => {
             let wrap_label = if s.effective_wrap(profile) {
                 "w unwrap"
@@ -383,7 +463,9 @@ fn render_interactive_header(frame: &mut Frame, area: Rect, app: &mut App, profi
         + 1
         + if mode_w > 0 { mode_w as usize + 1 } else { 0 }
         + if next_w > 0 { next_w as usize + 1 } else { 0 }
-        + if fold_w > 0 { fold_w as usize + 1 } else { 0 };
+        + if fold_w > 0 { fold_w as usize + 1 } else { 0 }
+        + if refresh_w > 0 { refresh_w as usize + 1 } else { 0 }
+        + if open_w > 0 { open_w as usize + 1 } else { 0 };
     let title_budget = total_w.saturating_sub(left_buttons_w + hint_w);
     let title_clipped = truncate_to_width(&title, title_budget);
     let used = left_buttons_w + title_clipped.width() + hint_w;
@@ -428,6 +510,26 @@ fn render_interactive_header(frame: &mut Frame, area: Rect, app: &mut App, profi
         spans.push(Span::styled(" ", Style::default().bg(bg)));
     }
     if let Some(lbl) = fold_label {
+        spans.push(Span::styled(
+            lbl,
+            Style::default()
+                .fg(Palette::ACCENT)
+                .bg(Palette::SELECTION_BG)
+                .add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(" ", Style::default().bg(bg)));
+    }
+    if let Some(lbl) = refresh_label {
+        spans.push(Span::styled(
+            lbl,
+            Style::default()
+                .fg(Palette::ACCENT)
+                .bg(Palette::SELECTION_BG)
+                .add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(" ", Style::default().bg(bg)));
+    }
+    if let Some(lbl) = open_label {
         spans.push(Span::styled(
             lbl,
             Style::default()
