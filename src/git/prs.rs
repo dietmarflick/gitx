@@ -302,20 +302,44 @@ pub fn parse_gh_prs_json(json: &str) -> Result<Vec<PrEntry>, String> {
     Ok(prs)
 }
 
+async fn run_az_output(git: &GitService, args: &[&str]) -> std::io::Result<std::process::Output> {
+    let make_cmd = |bin: &str| {
+        let mut cmd = Command::new(bin);
+        cmd.args(args)
+            .current_dir(git.repo_root())
+            .env("AZURE_CORE_NO_COLOR", "true");
+        cmd
+    };
+
+    #[cfg(windows)]
+    {
+        // On Windows, Azure CLI is typically installed as `az.cmd`, which
+        // `Command::new("az")` does not resolve directly.
+        match make_cmd("az.cmd").output().await {
+            Ok(out) => Ok(out),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => make_cmd("az").output().await,
+            Err(err) => Err(err),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        make_cmd("az").output().await
+    }
+}
+
 async fn fetch_azure_prs_with_status(
     git: &GitService,
     remote_url: &str,
     status: &str,
     top: &str,
 ) -> Result<Vec<PrEntry>, PrListResponse> {
-    let output = Command::new("az")
-        .args([
+    let output = run_az_output(
+        git,
+        &[
             "repos", "pr", "list", "--status", status, "--top", top, "--output", "json",
-        ])
-        .current_dir(git.repo_root())
-        .env("AZURE_CORE_NO_COLOR", "true")
-        .output()
-        .await;
+        ],
+    )
+    .await;
 
     let out = match output {
         Ok(o) => o,
