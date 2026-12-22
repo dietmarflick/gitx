@@ -2184,19 +2184,17 @@ impl App {
                         DrillAction::OpenDiff(src)
                     })
                 }
-                Some(ViewFrame::Branches(s)) => {
-                    s.branches
-                        .get(s.selected)
-                        .filter(|b| !b.is_current && !b.is_tag)
-                        .map(|b| DrillAction::SwitchBranch {
-                            name: b.name.clone(),
-                            is_remote: b.is_remote,
-                        })
+                Some(ViewFrame::Branches(s)) => s
+                    .branches
+                    .get(s.selected)
+                    .filter(|b| !b.is_current && !b.is_tag)
+                    .map(|b| DrillAction::SwitchBranch {
+                        name: b.name.clone(),
+                        is_remote: b.is_remote,
+                    }),
+                Some(ViewFrame::Prs(s)) => {
+                    s.get_pr(s.selected).cloned().map(DrillAction::OpenPrDetail)
                 }
-                Some(ViewFrame::Prs(s)) => s
-                    .get_pr(s.selected)
-                    .cloned()
-                    .map(DrillAction::OpenPrDetail),
                 _ => None,
             },
             WorkspaceMode::ShellStream => None,

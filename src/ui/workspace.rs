@@ -464,7 +464,11 @@ fn render_interactive_header(frame: &mut Frame, area: Rect, app: &mut App, profi
         + if mode_w > 0 { mode_w as usize + 1 } else { 0 }
         + if next_w > 0 { next_w as usize + 1 } else { 0 }
         + if fold_w > 0 { fold_w as usize + 1 } else { 0 }
-        + if refresh_w > 0 { refresh_w as usize + 1 } else { 0 }
+        + if refresh_w > 0 {
+            refresh_w as usize + 1
+        } else {
+            0
+        }
         + if open_w > 0 { open_w as usize + 1 } else { 0 };
     let title_budget = total_w.saturating_sub(left_buttons_w + hint_w);
     let title_clipped = truncate_to_width(&title, title_budget);

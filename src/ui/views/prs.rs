@@ -25,7 +25,10 @@ pub fn render_list(
         render_center_notice(frame, area, "Not inside a Git repository.", true);
         return;
     }
-    if state.loading && state.prs.is_empty() && state.closed_prs.is_empty() && state.message.is_none()
+    if state.loading
+        && state.prs.is_empty()
+        && state.closed_prs.is_empty()
+        && state.message.is_none()
     {
         render_center_notice(frame, area, "Loading pull requests...", false);
         return;
@@ -65,7 +68,10 @@ pub fn render_list(
         }
     }
     if !state.closed_prs.is_empty() {
-        display_rows.push(DisplayRow::Header("Closed (last 10)", state.closed_prs.len()));
+        display_rows.push(DisplayRow::Header(
+            "Closed (last 10)",
+            state.closed_prs.len(),
+        ));
         for (offset, pr) in state.closed_prs.iter().enumerate() {
             let idx = state.prs.len() + offset;
             if idx == state.selected {
@@ -262,7 +268,10 @@ pub fn render_detail(
             Style::default().fg(Palette::ACCENT_ALT),
         ),
         Span::styled(" → ", Style::default().fg(Palette::MUTED)),
-        Span::styled(pr.target_branch.clone(), Style::default().fg(Palette::GREEN)),
+        Span::styled(
+            pr.target_branch.clone(),
+            Style::default().fg(Palette::GREEN),
+        ),
     ]));
 
     if !pr.updated_at.is_empty() {
@@ -332,8 +341,5 @@ fn render_wrapped_notice(frame: &mut Frame, area: Rect, message: &str, is_error:
         "  Press r or tap Refresh to try again.",
         Style::default().fg(Palette::SUBTLE),
     )));
-    frame.render_widget(
-        Paragraph::new(lines).wrap(Wrap { trim: false }),
-        area,
-    );
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
 }

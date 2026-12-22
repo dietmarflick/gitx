@@ -355,10 +355,7 @@ async fn branch_switch_fetch_pull_gated_on_clean_status() {
     fs::write(root.join("README.md"), "hello\n").unwrap();
     run_git(root, &["add", "."]);
     run_git(root, &["commit", "-m", "init"]);
-    run_git(
-        root,
-        &["remote", "add", "origin", remote.to_str().unwrap()],
-    );
+    run_git(root, &["remote", "add", "origin", remote.to_str().unwrap()]);
     run_git(root, &["push", "-u", "origin", "main"]);
     run_git(root, &["checkout", "-b", "feature/test"]);
     fs::write(root.join("feat.txt"), "feat\n").unwrap();
@@ -371,8 +368,16 @@ async fn branch_switch_fetch_pull_gated_on_clean_status() {
 
     let branches = git.list_branches().await.unwrap();
     assert!(branches.iter().any(|b| b.name == "main" && b.is_current));
-    assert!(branches.iter().any(|b| b.name == "feature/test" && !b.is_current));
-    assert!(branches.iter().any(|b| b.name == "origin/main" && b.is_remote));
+    assert!(
+        branches
+            .iter()
+            .any(|b| b.name == "feature/test" && !b.is_current)
+    );
+    assert!(
+        branches
+            .iter()
+            .any(|b| b.name == "origin/main" && b.is_remote)
+    );
 
     // Dirty tree blocks switch, fetch, and pull
     fs::write(root.join("dirty.txt"), "untracked\n").unwrap();

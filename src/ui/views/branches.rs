@@ -49,10 +49,7 @@ pub fn render(
             width: area.width,
             height: 1,
         };
-        let text = truncate_to_width(
-            &format!(" ! {reason} "),
-            area.width as usize,
-        );
+        let text = truncate_to_width(&format!(" ! {reason} "), area.width as usize);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 text,

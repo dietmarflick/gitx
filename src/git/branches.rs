@@ -33,10 +33,9 @@ pub fn validate_branch_name(name: &str) -> Result<(), String> {
     {
         return Err(format!("Invalid branch name: {name}"));
     }
-    if name
-        .chars()
-        .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\'))
-    {
+    if name.chars().any(|c| {
+        c.is_control() || c.is_whitespace() || matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\')
+    }) {
         return Err(format!("Invalid branch name: {name}"));
     }
     Ok(())
@@ -150,7 +149,11 @@ fn summarize_action_output(stdout: &str, stderr: &str, fallback: &str) -> String
     }
 }
 
-pub async fn switch_branch(git: &GitService, name: &str, is_remote: bool) -> Result<String, String> {
+pub async fn switch_branch(
+    git: &GitService,
+    name: &str,
+    is_remote: bool,
+) -> Result<String, String> {
     validate_branch_name(name)?;
     ensure_clean_before_action(git).await?;
 

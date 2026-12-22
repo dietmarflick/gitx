@@ -115,7 +115,9 @@ pub async fn query_open_prs(git: &GitService) -> PrListResponse {
         return PrListResponse::error(
             None,
             PrErrorKind::UnsupportedRemote,
-            format!("Unsupported remote host for pull requests: {remote_url}. Supports GitHub (gh) and Azure DevOps (az)."),
+            format!(
+                "Unsupported remote host for pull requests: {remote_url}. Supports GitHub (gh) and Azure DevOps (az)."
+            ),
         );
     };
 
@@ -252,7 +254,10 @@ pub fn parse_gh_prs_json(json: &str) -> Result<Vec<PrEntry>, String> {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let is_draft = item.get("isDraft").and_then(Value::as_bool).unwrap_or(false);
+        let is_draft = item
+            .get("isDraft")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let state = item
             .get("state")
             .and_then(Value::as_str)
@@ -304,7 +309,9 @@ async fn fetch_azure_prs_with_status(
     top: &str,
 ) -> Result<Vec<PrEntry>, PrListResponse> {
     let output = Command::new("az")
-        .args(["repos", "pr", "list", "--status", status, "--top", top, "--output", "json"])
+        .args([
+            "repos", "pr", "list", "--status", status, "--top", top, "--output", "json",
+        ])
         .current_dir(git.repo_root())
         .env("AZURE_CORE_NO_COLOR", "true")
         .output()
@@ -341,7 +348,11 @@ async fn fetch_azure_prs_with_status(
             _ if stderr.is_empty() => "az repos pr list failed.".to_string(),
             _ => stderr,
         };
-        return Err(PrListResponse::error(Some(PrProvider::AzureDevOps), kind, msg));
+        return Err(PrListResponse::error(
+            Some(PrProvider::AzureDevOps),
+            kind,
+            msg,
+        ));
     }
 
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -430,7 +441,10 @@ pub fn parse_az_prs_json(json: &str, remote_url: Option<&str>) -> Result<Vec<PrE
                 .and_then(Value::as_str)
                 .unwrap_or(""),
         );
-        let is_draft = item.get("isDraft").and_then(Value::as_bool).unwrap_or(false);
+        let is_draft = item
+            .get("isDraft")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let state = item
             .get("status")
             .and_then(Value::as_str)
