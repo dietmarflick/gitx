@@ -135,7 +135,7 @@ fn slash_menu_filters_navigates_tabs_and_escapes() {
 
     send_key(&mut app, KeyCode::Char('/'));
     assert!(app.prompt.is_menu_open());
-    assert_eq!(app.prompt.filtered_commands().len(), 8);
+    assert_eq!(app.prompt.filtered_commands().len(), 12);
 
     send_key(&mut app, KeyCode::Char('c'));
     let filtered = app.prompt.filtered_commands();

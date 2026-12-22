@@ -62,6 +62,14 @@ pub fn serve_asset(path: &str) -> Response {
             "application/javascript; charset=utf-8",
             include_str!("../../web/views/diff.js"),
         )),
+        "views/branches.js" => Some((
+            "application/javascript; charset=utf-8",
+            include_str!("../../web/views/branches.js"),
+        )),
+        "views/prs.js" => Some((
+            "application/javascript; charset=utf-8",
+            include_str!("../../web/views/prs.js"),
+        )),
         "vendor/marked.min.js" => Some((
             "application/javascript; charset=utf-8",
             include_str!("../../web/vendor/marked.min.js"),

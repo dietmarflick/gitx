@@ -25,9 +25,8 @@
           <span class="live-dot"></span>
           <span class="live-label">live</span>
         </span>
-        <button id="btn-font" class="icon-btn" type="button" title="Font size settings" aria-label="Font size settings" style="font-weight:600;font-size:13px">Aa</button>
-        <button id="btn-theme" class="icon-btn" type="button" title="Toggle theme" aria-label="Toggle theme">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/></svg>
+        <button id="btn-settings" class="icon-btn" type="button" title="Settings" aria-label="Settings">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         </button>
         <button id="btn-palette" class="palette-trigger" type="button" title="Command palette (/ or Ctrl+K)">
           <span class="slash-badge">/</span>
@@ -55,6 +54,14 @@
         <button class="nav-item" data-view="tree" type="button" title="Graph (/tree)">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 8.5c0 4-12 2-12 7"/></svg>
           <span class="nav-label">Graph</span>
+        </button>
+        <button class="nav-item" data-view="branches" type="button" title="Branches (/branches)">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>
+          <span class="nav-label">Branches</span>
+        </button>
+        <button class="nav-item" data-view="prs" type="button" title="Pull Requests (/prs)">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/></svg>
+          <span class="nav-label">PRs</span>
         </button>
         <div class="rail-spacer"></div>
         <button id="btn-help" class="nav-item" type="button" title="Help (/help)">
@@ -91,6 +98,14 @@
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 8.5c0 4-12 2-12 7"/></svg>
         <span>Graph</span>
       </button>
+      <button class="tab-item" data-view="branches" type="button">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>
+        <span>Branches</span>
+      </button>
+      <button class="tab-item" data-view="prs" type="button">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/></svg>
+        <span>PRs</span>
+      </button>
     </nav>
   </div>
 
@@ -105,13 +120,35 @@
     </div>
   </div>
 
-  <div id="help-backdrop" class="modal-backdrop" hidden>
-    <div class="help-dialog" role="dialog" aria-modal="true" aria-label="Shortcuts and help">
+  <div id="settings-backdrop" class="modal-backdrop" hidden>
+    <div class="help-dialog" role="dialog" aria-modal="true" aria-label="Settings">
       <div class="help-header">
-        <h2>Shortcuts &amp; Info</h2>
-        <button id="help-close" class="pill-btn" type="button">Esc</button>
+        <h2>Settings</h2>
+        <button id="settings-close" class="pill-btn" type="button">Esc</button>
       </div>
       <div class="help-body">
+        <div class="setting-row">
+          <label for="theme-select" class="setting-label">Theme</label>
+          <div class="setting-controls">
+            <select id="theme-select" class="setting-select">
+              <option value="dark">Dark</option>
+              <option value="light">Light</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <label for="font-family-select" class="setting-label">Font</label>
+          <div class="setting-controls">
+            <select id="font-family-select" class="setting-select">
+              <option value="system-mono">System Mono (default)</option>
+              <option value="cascadia">Cascadia Mono</option>
+              <option value="jetbrains">JetBrains Mono</option>
+              <option value="fira-code">Fira Code</option>
+              <option value="consolas">Consolas</option>
+              <option value="system-sans">System Sans</option>
+            </select>
+          </div>
+        </div>
         <div class="setting-row">
           <label for="font-size-range" class="setting-label">Font size</label>
           <div class="setting-controls">
@@ -122,10 +159,42 @@
             <button id="btn-font-reset" class="pill-btn" type="button">Reset</button>
           </div>
         </div>
-        <p class="help-note">Saved in <code>~/.gitx.conf</code>. Read-only web UI; shell terminal and external editor are disabled for security.</p>
+        <div class="setting-row">
+          <label for="list-spacing-range" class="setting-label">List spacing</label>
+          <div class="setting-controls">
+            <button id="btn-spacing-dec" class="pill-btn" type="button" aria-label="Decrease list spacing">−</button>
+            <input id="list-spacing-range" type="range" min="0" max="16" step="1" value="5">
+            <button id="btn-spacing-inc" class="pill-btn" type="button" aria-label="Increase list spacing">+</button>
+            <span id="list-spacing-value" class="font-size-value">5px</span>
+            <button id="btn-spacing-reset" class="pill-btn" type="button">Reset</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <label for="pull-strategy-select" class="setting-label">Pull strategy</label>
+          <div class="setting-controls">
+            <select id="pull-strategy-select" class="setting-select">
+              <option value="ff-only">Fast-forward only (--ff-only)</option>
+              <option value="merge">Merge (--no-rebase)</option>
+              <option value="rebase">Rebase (--rebase)</option>
+            </select>
+          </div>
+        </div>
+        <p class="help-note">Settings are saved in <code>~/.gitx.conf</code> and shared with the terminal UI.</p>
+      </div>
+    </div>
+  </div>
+
+  <div id="help-backdrop" class="modal-backdrop" hidden>
+    <div class="help-dialog" role="dialog" aria-modal="true" aria-label="Shortcuts and help">
+      <div class="help-header">
+        <h2>Shortcuts &amp; Info</h2>
+        <button id="help-close" class="pill-btn" type="button">Esc</button>
+      </div>
+      <div class="help-body">
+        <p class="help-note">Branch switching, fetch, and pull require a clean working tree. Pull requests are read-only via <code>gh</code> or <code>az</code> CLI. Shell terminal and external editor are disabled in the web UI for security.</p>
         <div class="help-grid">
           <kbd>/</kbd><span>or <kbd>Ctrl+K</kbd> — Open command palette</span>
-          <kbd>1–4</kbd><span>Switch view (Explore, Changes, Commits, Graph)</span>
+          <kbd>1–6</kbd><span>Switch view (Explore, Changes, Commits, Graph, Branches, PRs)</span>
           <kbd>f</kbd><span>Focus filter (<kbd>↑/↓</kbd> pick, <kbd>Enter</kbd> open, <kbd>Esc</kbd> clear)</span>
           <kbd>Tab</kbd><span>Switch focus between list and detail pane</span>
           <kbd>j</kbd><span>/ <kbd>k</kbd> / <kbd>↑/↓</kbd> — Move selection or scroll detail</span>

@@ -1,7 +1,9 @@
+pub mod branches;
 pub mod commits;
 pub mod diff;
 pub mod explore;
 pub mod files;
+pub mod prs;
 pub mod tree;
 
 use ratatui::Frame;

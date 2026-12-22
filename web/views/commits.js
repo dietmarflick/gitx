@@ -172,7 +172,7 @@ export async function renderCommitDetail(container, commit, ctx) {
       }),
     }, [
       el('span', { class: `status-badge st-${sk}`, text: code }),
-      el('span', { class: 'row-name', style: 'font-family:var(--font-mono);font-size:12.5px', text: f.path }),
+      el('span', { class: 'row-name', style: 'font-family:var(--font-mono);font-size:var(--code-font-size)', text: f.path }),
       el('span', { class: 'diff-stat', style: 'display:flex;gap:6px' }, stats),
     ]);
     scroll.appendChild(row);

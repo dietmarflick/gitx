@@ -2,16 +2,19 @@ import { getConfig, getStatus, saveConfig, subscribeEvents } from './api.js';
 import { initPalette } from './palette.js';
 import { initSplitter } from './splitter.js';
 import { branchDisplay, clear, el, emptyState } from './util.js';
+import { createBranchesView, renderRefCommitsDetail } from './views/branches.js';
 import { createChangesView } from './views/changes.js';
 import { createCommitsView, renderCommitDetail } from './views/commits.js';
 import { availableModesForFile, isMarkdownPath, renderFileViewer } from './views/diff.js';
 import { createExploreView } from './views/explore.js';
 import { createGraphView } from './views/graph.js';
+import { createPrsView, renderPrDetail } from './views/prs.js';
 
 const appShell = document.getElementById('app');
 const listPane = document.getElementById('list-pane');
 const detailPane = document.getElementById('detail-pane');
 const mobileBackBtn = document.getElementById('btn-mobile-back');
+const settingsBackdrop = document.getElementById('settings-backdrop');
 const helpBackdrop = document.getElementById('help-backdrop');
 const liveIndicator = document.getElementById('live-indicator');
 
@@ -103,6 +106,19 @@ const viewCtx = {
     if (!skipHistory) writeHash({ replace });
     renderCurrentDetail();
   },
+  openPr(pr, { replace = false, skipHistory = false } = {}) {
+    state.detail = { type: 'pr', pr };
+    showMobileDetail(true);
+    if (!skipHistory) writeHash({ replace });
+    renderCurrentDetail();
+  },
+  openRef(refEntry, { baseBranch = null, replace = false, skipHistory = false } = {}) {
+    state.detail = { type: 'ref', refEntry, baseBranch };
+    showMobileDetail(true);
+    if (!skipHistory) writeHash({ replace });
+    renderCurrentDetail();
+  },
+  refreshStatus,
 };
 
 const views = {
@@ -110,6 +126,8 @@ const views = {
   changes: createChangesView(viewCtx),
   commits: createCommitsView(viewCtx),
   tree: createGraphView(viewCtx),
+  branches: createBranchesView(viewCtx),
+  prs: createPrsView(viewCtx),
 };
 
 const goBackFromDetail = () => {
@@ -136,6 +154,16 @@ async function renderCurrentDetail() {
   }
   if (state.detail.type === 'commit') {
     await renderCommitDetail(detailPane, state.detail.commit, viewCtx);
+    return;
+  }
+  if (state.detail.type === 'pr') {
+    renderPrDetail(detailPane, state.detail.pr);
+    return;
+  }
+  if (state.detail.type === 'ref') {
+    await renderRefCommitsDetail(detailPane, state.detail.refEntry, viewCtx, {
+      baseBranch: state.detail.baseBranch || null,
+    });
     return;
   }
   if (state.detail.type === 'file') {
@@ -184,7 +212,7 @@ async function refreshStatus() {
     document.getElementById('branch-pill').textContent = branchDisplay(status);
 
     state.inRepo = Boolean(status.in_repo);
-    document.querySelectorAll('[data-view="changes"], [data-view="commits"], [data-view="tree"]').forEach((btn) => {
+    document.querySelectorAll('[data-view="changes"], [data-view="commits"], [data-view="tree"], [data-view="branches"], [data-view="prs"]').forEach((btn) => {
       btn.hidden = !state.inRepo;
     });
     if (!state.inRepo && state.view !== 'explore') {
@@ -212,54 +240,125 @@ async function refreshStatus() {
   }
 }
 
-const toggleTheme = () => {
-  const current = document.documentElement.dataset.theme;
-  const prefersLight = window.matchMedia('(prefers-color-scheme: light)').matches;
-  const isLight = current === 'light' || (!current && prefersLight);
-  const next = isLight ? 'dark' : 'light';
-  document.documentElement.dataset.theme = next;
+const FONT_STACKS = {
+  'system-mono': 'ui-monospace, "Cascadia Mono", "SFMono-Regular", Menlo, Consolas, monospace',
+  cascadia: '"Cascadia Mono", "Cascadia Code", ui-monospace, Menlo, Consolas, monospace',
+  jetbrains: '"JetBrains Mono", ui-monospace, Menlo, Consolas, monospace',
+  'fira-code': '"Fira Code", ui-monospace, Menlo, Consolas, monospace',
+  consolas: 'Consolas, ui-monospace, Menlo, monospace',
+  'system-sans': 'system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif',
+};
+
+const themeSelect = document.getElementById('theme-select');
+const fontFamilySelect = document.getElementById('font-family-select');
+const pullStrategySelect = document.getElementById('pull-strategy-select');
+const fontSizeRange = document.getElementById('font-size-range');
+const fontSizeValue = document.getElementById('font-size-value');
+const listSpacingRange = document.getElementById('list-spacing-range');
+const listSpacingValue = document.getElementById('list-spacing-value');
+let currentFontSize = 14;
+let currentListSpacing = 5;
+let currentFontFamily = 'system-mono';
+let currentTheme = state.theme === 'light' ? 'light' : 'dark';
+let currentPullStrategy = 'ff-only';
+let saveConfigTimer = null;
+
+const persistConfig = () => {
+  if (saveConfigTimer) clearTimeout(saveConfigTimer);
+  saveConfigTimer = setTimeout(() => {
+    saveConfig({
+      font_size: currentFontSize,
+      list_spacing: currentListSpacing,
+      font_family: currentFontFamily,
+      theme: currentTheme,
+      pull_strategy: currentPullStrategy,
+    }).catch(() => {});
+  }, 150);
+};
+
+const applyFontFamily = (family, { persist = false } = {}) => {
+  const key = Object.prototype.hasOwnProperty.call(FONT_STACKS, family) ? family : 'system-mono';
+  currentFontFamily = key;
+  document.documentElement.style.setProperty('--font-mono', FONT_STACKS[key]);
+  if (fontFamilySelect) fontFamilySelect.value = key;
+  if (persist) persistConfig();
+};
+
+const applyTheme = (theme, { persist = false } = {}) => {
+  const next = theme === 'light' ? 'light' : 'dark';
+  currentTheme = next;
   state.theme = next;
+  document.documentElement.dataset.theme = next;
   localStorage.setItem('gitx.theme', next);
+  if (themeSelect) themeSelect.value = next;
+  if (persist) persistConfig();
   if (state.detail && state.detail.type === 'file' && state.detail.mode === 'render' && isMarkdownPath(state.detail.path)) {
     renderCurrentDetail();
   }
 };
 
+const toggleTheme = () => {
+  const next = currentTheme === 'light' ? 'dark' : 'light';
+  applyTheme(next, { persist: true });
+};
+
+const applyPullStrategy = (strategy, { persist = false } = {}) => {
+  const allowed = ['ff-only', 'merge', 'rebase'];
+  currentPullStrategy = allowed.includes(strategy) ? strategy : 'ff-only';
+  if (pullStrategySelect) pullStrategySelect.value = currentPullStrategy;
+  if (persist) persistConfig();
+};
+
+const openSettings = () => { settingsBackdrop.hidden = false; };
+const closeSettings = () => { settingsBackdrop.hidden = true; };
 const openHelp = () => { helpBackdrop.hidden = false; };
 const closeHelp = () => { helpBackdrop.hidden = true; };
-
-const fontSizeRange = document.getElementById('font-size-range');
-const fontSizeValue = document.getElementById('font-size-value');
-let currentFontSize = 14;
-let saveFontTimer = null;
 
 const applyFontSize = (size, { persist = false } = {}) => {
   const clamped = Math.min(28, Math.max(10, Math.round(Number(size) || 14)));
   currentFontSize = clamped;
   document.documentElement.style.setProperty('--font-size', `${clamped}px`);
-  document.documentElement.style.setProperty('--code-font-size', `${Math.max(9, clamped - 1.5)}px`);
+  document.documentElement.style.setProperty('--code-font-size', `${clamped}px`);
   fontSizeRange.value = String(clamped);
   fontSizeValue.textContent = `${clamped}px`;
-  if (persist) {
-    if (saveFontTimer) clearTimeout(saveFontTimer);
-    saveFontTimer = setTimeout(() => {
-      saveConfig({ font_size: clamped }).catch(() => {});
-    }, 150);
-  }
+  if (persist) persistConfig();
 };
 
-document.getElementById('btn-font').addEventListener('click', openHelp);
+const applyListSpacing = (spacing, { persist = false } = {}) => {
+  const num = Number(spacing);
+  const clamped = Math.min(16, Math.max(0, Number.isFinite(num) ? Math.round(num) : 5));
+  currentListSpacing = clamped;
+  document.documentElement.style.setProperty('--list-spacing', `${clamped}px`);
+  if (listSpacingRange) listSpacingRange.value = String(clamped);
+  if (listSpacingValue) listSpacingValue.textContent = `${clamped}px`;
+  if (persist) persistConfig();
+};
+
+document.getElementById('btn-settings').addEventListener('click', openSettings);
+document.getElementById('settings-close').addEventListener('click', closeSettings);
+settingsBackdrop.addEventListener('click', (ev) => {
+  if (ev.target === settingsBackdrop) closeSettings();
+});
+themeSelect.addEventListener('change', (ev) => applyTheme(ev.target.value, { persist: true }));
+fontFamilySelect.addEventListener('change', (ev) => applyFontFamily(ev.target.value, { persist: true }));
+pullStrategySelect.addEventListener('change', (ev) => applyPullStrategy(ev.target.value, { persist: true }));
 document.getElementById('btn-font-dec').addEventListener('click', () => applyFontSize(currentFontSize - 1, { persist: true }));
 document.getElementById('btn-font-inc').addEventListener('click', () => applyFontSize(currentFontSize + 1, { persist: true }));
 document.getElementById('btn-font-reset').addEventListener('click', () => applyFontSize(14, { persist: true }));
 fontSizeRange.addEventListener('input', (ev) => applyFontSize(ev.target.value, { persist: true }));
+document.getElementById('btn-spacing-dec').addEventListener('click', () => applyListSpacing(currentListSpacing - 1, { persist: true }));
+document.getElementById('btn-spacing-inc').addEventListener('click', () => applyListSpacing(currentListSpacing + 1, { persist: true }));
+document.getElementById('btn-spacing-reset').addEventListener('click', () => applyListSpacing(5, { persist: true }));
+listSpacingRange.addEventListener('input', (ev) => applyListSpacing(ev.target.value, { persist: true }));
 
 const palette = initPalette([
   { name: '/explore', description: 'Browse repository files as a tree', action: () => switchView('explore') },
   { name: '/changes', description: 'View staged, unstaged, and untracked changes', action: () => switchView('changes') },
   { name: '/commits', description: 'Browse commit history', action: () => switchView('commits') },
   { name: '/tree', description: 'Visual Git commit graph', action: () => switchView('tree') },
-  { name: '/font', description: 'Adjust font size (saved in ~/.gitx.conf)', action: openHelp },
+  { name: '/branches', description: 'Browse and switch branches, fetch & pull (when clean)', action: () => switchView('branches') },
+  { name: '/prs', description: 'Browse open pull requests via gh/az (read-only)', action: () => switchView('prs') },
+  { name: '/settings', description: 'Theme, font size, and pull strategy (~/.gitx.conf)', action: openSettings },
   { name: '/theme', description: 'Toggle dark / light theme', action: toggleTheme },
   { name: '/help', description: 'Show keyboard and touch shortcuts', action: openHelp },
 ]);
@@ -267,7 +366,6 @@ const palette = initPalette([
 document.querySelectorAll('[data-view]').forEach((btn) => {
   btn.addEventListener('click', () => switchView(btn.dataset.view));
 });
-document.getElementById('btn-theme').addEventListener('click', toggleTheme);
 document.getElementById('btn-palette').addEventListener('click', () => palette.open());
 document.getElementById('btn-help').addEventListener('click', openHelp);
 document.getElementById('help-close').addEventListener('click', closeHelp);
@@ -364,6 +462,7 @@ window.addEventListener('keydown', (ev) => {
 
   if (ev.key === 'Escape') {
     if (palette.isOpen()) { palette.close(); return; }
+    if (!settingsBackdrop.hidden) { closeSettings(); return; }
     if (!helpBackdrop.hidden) { closeHelp(); return; }
     if (isFilterInput) {
       if (ev.target.value) {
@@ -380,7 +479,7 @@ window.addEventListener('keydown', (ev) => {
     }
   }
 
-  if (palette.isOpen() || !helpBackdrop.hidden) return;
+  if (palette.isOpen() || !helpBackdrop.hidden || !settingsBackdrop.hidden) return;
 
   // Inside filter inputs: allow arrow keys to pick items and Enter to open them.
   if (isFilterInput) {
@@ -484,6 +583,14 @@ window.addEventListener('keydown', (ev) => {
     ev.preventDefault();
     setActivePane('list');
     switchView('tree');
+  } else if (ev.key === '5') {
+    ev.preventDefault();
+    setActivePane('list');
+    switchView('branches');
+  } else if (ev.key === '6') {
+    ev.preventDefault();
+    setActivePane('list');
+    switchView('prs');
   } else if (ev.key === 'f' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
     const filterEl = listPane.querySelector('.filter-input');
     if (filterEl) {
@@ -539,7 +646,7 @@ const runLiveRefresh = async () => {
     return;
   }
   await refreshStatus();
-  if (state.view === 'explore' || state.view === 'changes' || state.view === 'tree') {
+  if (state.view === 'explore' || state.view === 'changes' || state.view === 'tree' || state.view === 'branches') {
     const scrollEl = listPane.querySelector('.pane-scroll');
     const prevScroll = scrollEl ? scrollEl.scrollTop : 0;
     await views[state.view].load(listPane, { background: true }).catch(() => {});
@@ -610,8 +717,21 @@ window.addEventListener('popstate', () => {
 async function boot() {
   getConfig()
     .then((cfg) => {
-      if (cfg && typeof cfg.font_size === 'number') {
+      if (!cfg) return;
+      if (typeof cfg.font_size === 'number') {
         applyFontSize(cfg.font_size, { persist: false });
+      }
+      if (typeof cfg.list_spacing === 'number') {
+        applyListSpacing(cfg.list_spacing, { persist: false });
+      }
+      if (cfg.font_family) {
+        applyFontFamily(cfg.font_family, { persist: false });
+      }
+      if (cfg.theme) {
+        applyTheme(cfg.theme, { persist: false });
+      }
+      if (cfg.pull_strategy) {
+        applyPullStrategy(cfg.pull_strategy, { persist: false });
       }
     })
     .catch(() => {});

@@ -1,5 +1,7 @@
+pub mod branches;
 pub mod diff;
 pub mod log;
+pub mod prs;
 pub mod status;
 pub mod tree;
 
@@ -9,11 +11,13 @@ use std::process::Output;
 use anyhow::{Context, Result, bail};
 use tokio::process::Command;
 
+pub use branches::BranchEntry;
 pub use diff::{
     DiffDocument, DiffHunk, DiffLine, DiffLineKind, DiffSource, EditorFileDocument, EditorFileLine,
     InlineSegment, load_local_editor_file,
 };
 pub use log::{CommitEntry, CommitFileChange, FileStatusKind, RefBadge, RefKind};
+pub use prs::{PrEntry, PrErrorKind, PrListResponse, PrProvider, is_safe_http_url};
 pub use status::{RepoOpState, RepoStatus, WorkingChange, WorkingChangeGroup};
 pub use tree::{GraphCell, GraphCellKind, TreeRow};
 
@@ -145,6 +149,33 @@ impl GitService {
         Ok(out.stdout)
     }
 
+    /// Runs a mutating git command without `--no-optional-locks` so refs/index can be updated.
+    pub async fn run_git_action(&self, args: &[&str]) -> Result<GitTextOutput> {
+        let mut cmd = Command::new("git");
+        cmd.args([
+            "--no-pager",
+            "-c",
+            "color.ui=never",
+            "-c",
+            "core.quotepath=false",
+        ]);
+        cmd.args(args);
+        cmd.current_dir(&self.repo_root);
+        cmd.env("GIT_TERMINAL_PROMPT", "0");
+        let out = cmd
+            .output()
+            .await
+            .with_context(|| format!("failed to execute git {}", args.join(" ")))?;
+        let status_code = out.status.code().unwrap_or(-1);
+        let stdout = normalize_crlf(&String::from_utf8_lossy(&out.stdout));
+        let stderr = normalize_crlf(&String::from_utf8_lossy(&out.stderr));
+        Ok(GitTextOutput {
+            status_code,
+            stdout,
+            stderr,
+        })
+    }
+
     pub async fn status(&self) -> Result<RepoStatus> {
         status::query_status(self).await
     }
@@ -156,6 +187,21 @@ impl GitService {
         file_filter: Option<&str>,
     ) -> Result<Vec<CommitEntry>> {
         log::query_commits(self, limit, skip, file_filter).await
+    }
+
+    pub async fn list_commits_for_ref(
+        &self,
+        ref_name: &str,
+        base_ref: Option<&str>,
+        limit: usize,
+        skip: usize,
+        file_filter: Option<&str>,
+    ) -> Result<Vec<CommitEntry>> {
+        branches::validate_branch_name(ref_name).map_err(|e| anyhow::anyhow!(e))?;
+        if let Some(base) = base_ref {
+            branches::validate_branch_name(base).map_err(|e| anyhow::anyhow!(e))?;
+        }
+        log::query_commits_for_ref(self, Some(ref_name), base_ref, limit, skip, file_filter).await
     }
 
     pub async fn commit_files(&self, oid: &str) -> Result<Vec<CommitFileChange>> {
@@ -176,6 +222,26 @@ impl GitService {
         added_lines: std::collections::HashSet<usize>,
     ) -> Result<EditorFileDocument> {
         diff::query_editor_file(self, source, added_lines).await
+    }
+
+    pub async fn list_branches(&self) -> Result<Vec<BranchEntry>> {
+        branches::query_branches(self).await
+    }
+
+    pub async fn switch_branch(&self, name: &str, is_remote: bool) -> Result<String, String> {
+        branches::switch_branch(self, name, is_remote).await
+    }
+
+    pub async fn fetch(&self) -> Result<String, String> {
+        branches::fetch(self).await
+    }
+
+    pub async fn pull(&self, strategy: crate::config::PullStrategy) -> Result<String, String> {
+        branches::pull(self, strategy).await
+    }
+
+    pub async fn list_open_prs(&self) -> PrListResponse {
+        prs::query_open_prs(self).await
     }
 }
 

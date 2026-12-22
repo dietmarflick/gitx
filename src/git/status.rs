@@ -91,6 +91,27 @@ impl RepoStatus {
         }
         self.branch.clone()
     }
+
+    pub fn can_switch_or_sync(&self) -> Result<(), String> {
+        if !self.in_repo {
+            return Err("Not inside a Git repository.".to_string());
+        }
+        if self.op_state != RepoOpState::Normal {
+            let label = match self.op_state {
+                RepoOpState::Merging => "MERGING",
+                RepoOpState::Rebasing => "REBASING",
+                RepoOpState::CherryPicking => "CHERRY-PICKING",
+                RepoOpState::Normal => unreachable!(),
+            };
+            return Err(format!(
+                "Repository operation in progress ({label}). Finish or abort it first."
+            ));
+        }
+        if !self.is_clean() {
+            return Err("Working tree is not clean. Commit or stash changes first.".to_string());
+        }
+        Ok(())
+    }
 }
 
 pub async fn query_status(git: &GitService) -> Result<RepoStatus> {

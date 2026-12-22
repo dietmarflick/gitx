@@ -86,9 +86,26 @@ pub async fn query_commits(
     skip: usize,
     file_filter: Option<&str>,
 ) -> Result<Vec<CommitEntry>> {
+    query_commits_for_ref(git, None, None, limit, skip, file_filter).await
+}
+
+pub async fn query_commits_for_ref(
+    git: &GitService,
+    ref_name: Option<&str>,
+    base_ref: Option<&str>,
+    limit: usize,
+    skip: usize,
+    file_filter: Option<&str>,
+) -> Result<Vec<CommitEntry>> {
     let limit_arg = format!("--max-count={limit}");
     let skip_arg = format!("--skip={skip}");
     let format_arg = "--format=%x1e%H%x1f%h%x1f%an%x1f%ar%x1f%D%x1f%s";
+
+    let range_spec = match (base_ref, ref_name) {
+        (Some(base), Some(r)) => Some(format!("{base}..{r}")),
+        (None, Some(r)) => Some(r.to_string()),
+        _ => None,
+    };
 
     let mut args = vec![
         "log",
@@ -98,6 +115,9 @@ pub async fn query_commits(
         "--decorate=short",
         format_arg,
     ];
+    if let Some(ref spec) = range_spec {
+        args.push(spec);
+    }
     if let Some(path) = file_filter {
         args.push("--follow");
         args.push("--");
