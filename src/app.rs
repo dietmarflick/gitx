@@ -662,15 +662,18 @@ impl App {
             AppEvent::WebServerStarted(handle) => {
                 let url = handle.url().to_string();
                 let addr = handle.addr;
+                let auth_note = if handle.auth_enabled {
+                    format!("Listening on {addr} (loopback only). Stops on /quit.")
+                } else {
+                    format!("Listening on {addr} (loopback only, auth disabled). Stops on /quit.")
+                };
                 self.web_server = Some(*handle);
                 self.push_info_block(
                     "/web".to_string(),
                     vec![
                         Line::raw("gitx web UI:"),
                         Line::raw(url),
-                        Line::raw(format!(
-                            "Listening on {addr} (loopback only, read-only). Stops on /quit."
-                        )),
+                        Line::raw(auth_note),
                     ],
                     0,
                 );

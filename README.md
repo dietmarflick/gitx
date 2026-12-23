@@ -33,10 +33,10 @@ Run `gitx` in any repository:
 ```sh
 gitx
 gitx -C /path/to/repo
-gitx --web          # start read-only browser UI on http://127.0.0.1:8787
+gitx --web          # start web UI alongside the TUI on http://127.0.0.1:8787
 gitx -w 9000         # short form with custom port
-gitx -wl             # start web UI and launch default browser (--web --launch)
-gitx -wn             # start web UI without token auth (--web --no-auth, loopback-only)
+gitx -wl             # start web UI + TUI and launch default browser (--web --launch)
+gitx -wn             # start web UI + TUI without token auth (--web --no-auth, loopback-only)
 ```
 
 ## Features

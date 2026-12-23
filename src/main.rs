@@ -1,4 +1,4 @@
-use std::io::{self, BufWriter, Stdout, Write};
+use std::io::{self, BufWriter, IsTerminal, Stdout, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -35,7 +35,7 @@ struct Cli {
     #[arg(short = 'C', long = "dir", value_name = "PATH")]
     dir: Option<PathBuf>,
 
-    /// Start the read-only web UI directly without the TUI (default port: 8787)
+    /// Start the web UI alongside the TUI (default port: 8787)
     #[arg(
         short = 'w',
         long = "web",
@@ -117,29 +117,43 @@ async fn main() -> Result<()> {
 
     let git = GitService::discover(&cwd).await.ok().flatten();
 
+    let mut startup_web: Option<gitx::web::ServerHandle> = None;
+    let mut startup_warnings: Vec<String> = Vec::new();
+
     if let Some(port) = cli.web {
         if cli.force_kill
             && port != 0
             && let Err(err) = gitx::web::kill_existing_gitx_on_port(port).await
         {
-            eprintln!("Warning: failed to stop existing gitx on port {port}: {err}");
+            startup_warnings.push(format!(
+                "Warning: failed to stop existing gitx on port {port}: {err}"
+            ));
         }
-        let mut handle = gitx::web::start_server(cwd, git, port, !cli.no_auth).await?;
-        println!("gitx web UI:");
-        println!("{}", handle.url());
-        if cli.no_auth {
-            println!("Listening on 127.0.0.1 only, auth disabled (press Ctrl+C to stop)");
-        } else {
-            println!("Listening on 127.0.0.1 only (press Ctrl+C to stop)");
-        }
+        let mut handle =
+            gitx::web::start_server(cwd.clone(), git.clone(), port, !cli.no_auth).await?;
         if cli.launch
             && let Err(err) = open_default_browser(handle.url())
         {
-            eprintln!("Failed to launch browser: {err}");
+            startup_warnings.push(format!("Failed to launch browser: {err}"));
         }
-        let _ = tokio::signal::ctrl_c().await;
-        handle.stop();
-        return Ok(());
+
+        if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+            for warning in startup_warnings {
+                eprintln!("{warning}");
+            }
+            println!("gitx web UI:");
+            println!("{}", handle.url());
+            if cli.no_auth {
+                println!("Listening on 127.0.0.1 only, auth disabled (press Ctrl+C to stop)");
+            } else {
+                println!("Listening on 127.0.0.1 only (press Ctrl+C to stop)");
+            }
+            let _ = tokio::signal::ctrl_c().await;
+            handle.stop();
+            return Ok(());
+        }
+
+        startup_web = Some(handle);
     }
 
     install_panic_hook();
@@ -161,6 +175,12 @@ async fn main() -> Result<()> {
 
     let mut watcher = start_watcher_if_repo(git.as_ref(), &app_tx);
     let mut app = App::new(cwd, git, initial_status, app_tx.clone());
+    if let Some(handle) = startup_web {
+        app.handle_event(AppEvent::WebServerStarted(Box::new(handle)));
+    }
+    for warning in startup_warnings {
+        app.handle_event(AppEvent::WebServerFailed(warning));
+    }
 
     enable_raw_mode().context("failed to enable raw terminal mode")?;
     let mut stdout = io::stdout();
