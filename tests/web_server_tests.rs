@@ -187,6 +187,7 @@ async fn web_server_enforces_auth_host_origin_and_serves_api() {
     assert_eq!(status_code(&r), 403);
 
     // Valid token (4 chars) -> 303 redirect setting HttpOnly SameSite=Strict cookie
+    assert!(handle.auth_enabled);
     assert_eq!(handle.token.len(), 4);
     assert!(handle.url.ends_with(&format!("/t/{}", handle.token)));
     let token_path = format!("/t/{}", handle.token);
@@ -459,6 +460,7 @@ async fn web_server_without_auth_allows_direct_access() {
         .expect("start server without auth");
     let addr = handle.addr;
     let host = addr.to_string();
+    assert!(!handle.auth_enabled);
     assert_eq!(handle.url, format!("http://{addr}/"));
 
     let r = raw_http_get(addr, "/", &host, &[]).await;
