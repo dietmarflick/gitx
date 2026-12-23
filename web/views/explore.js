@@ -11,6 +11,25 @@ const RANK = {
   Conflicted: 5,
 };
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function createChevronSvg() {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('width', '14');
+  svg.setAttribute('height', '14');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.75');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(SVG_NS, 'path');
+  path.setAttribute('d', 'M6 3.5L10.5 8L6 12.5');
+  svg.appendChild(path);
+  return svg;
+}
+
 function buildTree(entries) {
   const root = { name: '', relPath: '', isDir: true, status: 'Clean', children: new Map(), entry: null };
   for (const entry of entries) {
@@ -148,7 +167,13 @@ export function createExploreView(ctx) {
           }
         },
       }, [
-        el('span', { class: 'tree-chevron', text: item.isDir ? (isOpen ? '▾' : '▸') : '' }),
+        el(
+          'span',
+          {
+            class: `tree-chevron${item.isDir ? (isOpen ? ' is-dir open' : ' is-dir') : ''}`,
+          },
+          item.isDir ? [createChevronSvg()] : [],
+        ),
         el('span', { class: `row-name st-${item.status}`, text: item.name }),
         badge ? el('span', { class: `status-badge st-${item.status}`, text: badge }) : null,
       ]);
