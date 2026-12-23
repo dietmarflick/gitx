@@ -507,10 +507,23 @@ html, body {
 }
 
 .tree-chevron {
-  width: 14px;
-  text-align: center;
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   color: var(--text-muted);
   flex-shrink: 0;
+}
+
+.tree-chevron svg {
+  width: 14px;
+  height: 14px;
+  transition: transform 0.12s ease;
+}
+
+.tree-chevron.open svg {
+  transform: rotate(90deg);
 }
 
 .row-name {

@@ -544,20 +544,20 @@ window.addEventListener('keydown', (ev) => {
     }
   } else if ((ev.key === 'ArrowRight' || ev.key === 'l') && activePane === 'list' && state.view === 'explore') {
     const selected = listPane.querySelector('.tree-row.selected');
-    const chevron = selected && selected.querySelector('.tree-chevron');
+    const chevron = selected && selected.querySelector('.tree-chevron.is-dir');
     if (selected && chevron) {
-      if (chevron.textContent === '▸') {
+      if (!chevron.classList.contains('open')) {
         ev.preventDefault();
         selected.click();
-      } else if (chevron.textContent === '▾') {
+      } else {
         ev.preventDefault();
         moveRowSelection(listPane, 1);
       }
     }
   } else if ((ev.key === 'ArrowLeft' || ev.key === 'h') && activePane === 'list' && state.view === 'explore') {
     const selected = listPane.querySelector('.tree-row.selected');
-    const chevron = selected && selected.querySelector('.tree-chevron');
-    if (selected && chevron && chevron.textContent === '▾') {
+    const chevron = selected && selected.querySelector('.tree-chevron.is-dir');
+    if (selected && chevron && chevron.classList.contains('open')) {
       ev.preventDefault();
       selected.click();
     }
