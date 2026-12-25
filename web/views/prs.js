@@ -206,6 +206,7 @@ export function renderPrDetail(container, pr) {
       source: 'local',
       path: `PR-${pr.number}.md`,
       oid: '',
+      view: 'prs',
     }).catch(() => {
       clear(mdHost);
       mdHost.textContent = descText;

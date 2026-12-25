@@ -3,6 +3,7 @@
 
 import { rawUrl } from './api.js';
 import { initMermaidViewer } from './mermaid-viewer.js';
+import { isRichRenderablePath } from './util.js';
 
 const SVG_COPY = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
 const SVG_CHECK = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
@@ -10,6 +11,8 @@ const SVG_CHECK = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14
 let depsLoadingPromise = null;
 let currentMermaidTheme = null;
 let copyHandlerInstalled = false;
+let linkHandlerInstalled = false;
+let pendingAnchor = null;
 
 function escapeHtml(text) {
   return String(text ?? '')
@@ -58,14 +61,33 @@ export async function loadMarkdownDependencies() {
   return depsLoadingPromise;
 }
 
+function decodePathSegment(segment) {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
+function splitHref(rawHref) {
+  const str = String(rawHref || '').trim();
+  const hashIdx = str.indexOf('#');
+  const fragment = hashIdx >= 0 ? str.slice(hashIdx + 1) : '';
+  const withoutHash = hashIdx >= 0 ? str.slice(0, hashIdx) : str;
+  const queryIdx = withoutHash.indexOf('?');
+  const pathPart = queryIdx >= 0 ? withoutHash.slice(0, queryIdx) : withoutHash;
+  return { pathPart, fragment };
+}
+
 function resolveRelativePath(baseFilePath, rawHref) {
   if (!rawHref) return null;
-  const cleaned = rawHref.split('#')[0].split('?')[0].trim();
-  if (!cleaned) return null;
+  const { pathPart } = splitHref(rawHref);
+  if (!pathPart) return null;
   const dirParts = String(baseFilePath || '').split('/').slice(0, -1);
-  const relParts = cleaned.replaceAll('\\', '/').split('/');
-  const combined = cleaned.startsWith('/') ? [] : [...dirParts];
-  for (const part of relParts) {
+  const relParts = pathPart.replaceAll('\\', '/').split('/');
+  const combined = pathPart.startsWith('/') ? [] : [...dirParts];
+  for (const rawPart of relParts) {
+    const part = decodePathSegment(rawPart);
     if (!part || part === '.') continue;
     if (part === '..') {
       if (combined.length === 0) return null;
@@ -78,16 +100,89 @@ function resolveRelativePath(baseFilePath, rawHref) {
 }
 
 function isExternalHref(href) {
-  return /^(https?:|mailto:|tel:|data:|javascript:)/i.test(href);
+  return /^(https?:|mailto:|tel:|data:|\/\/)/i.test(href);
+}
+
+function isDangerousHref(href) {
+  return /^(javascript|vbscript):/i.test(String(href || '').trim());
+}
+
+function slugifyHeading(text) {
+  return String(text || '')
+    .replace(/<[^>]*>/g, '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s-]/gu, '')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+}
+
+function nextHeadingSlug(text, usedSlugs) {
+  const base = slugifyHeading(text);
+  if (!base) return '';
+  const count = usedSlugs.get(base) || 0;
+  usedSlugs.set(base, count + 1);
+  return count === 0 ? base : `${base}-${count}`;
+}
+
+function buildFileHashHref(resolvedPath, context) {
+  const source = context.source === 'commit'
+    ? 'commit'
+    : context.source === 'local'
+      ? 'local'
+      : 'working';
+  const mode = isRichRenderablePath(resolvedPath) ? 'render' : 'file';
+  const view = context.view || (source === 'commit' ? 'commits' : source === 'local' ? 'explore' : 'changes');
+  const params = new URLSearchParams({
+    source,
+    path: resolvedPath,
+    mode,
+    view,
+  });
+  if (source === 'commit' && context.oid) {
+    params.set('oid', context.oid);
+  }
+  return `#/diff?${params}`;
+}
+
+function findAnchorTarget(container, rawFragment) {
+  if (!container || !rawFragment) return null;
+  const decoded = decodePathSegment(rawFragment);
+  const candidates = [decoded, slugifyHeading(decoded)];
+  const headings = container.querySelectorAll('h1[id], h2[id], h3[id], h4[id], h5[id], h6[id]');
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    const lower = candidate.toLowerCase();
+    for (const h of headings) {
+      if (h.id === candidate || h.id.toLowerCase() === lower) {
+        return h;
+      }
+    }
+  }
+  return null;
 }
 
 function buildRenderer(context) {
   const renderer = new window.marked.Renderer();
+  const usedSlugs = new Map();
 
   // Escape raw HTML tokens for safety on untrusted repositories.
   renderer.html = (tokenOrHtml) => {
     const raw = typeof tokenOrHtml === 'object' ? tokenOrHtml.text : tokenOrHtml;
     return escapeHtml(raw);
+  };
+
+  renderer.heading = function heading(tokenInfo, maybeLevel) {
+    const isToken = typeof tokenInfo === 'object' && tokenInfo !== null;
+    const depth = isToken ? tokenInfo.depth : maybeLevel;
+    const rawText = isToken ? tokenInfo.text : String(tokenInfo ?? '');
+    const innerHtml = isToken && this && this.parser && Array.isArray(tokenInfo.tokens)
+      ? this.parser.parseInline(tokenInfo.tokens)
+      : escapeHtml(rawText);
+    const slug = nextHeadingSlug(rawText, usedSlugs);
+    const idAttr = slug ? ` id="${escapeHtml(slug)}"` : '';
+    return `<h${depth}${idAttr}>${innerHtml}</h${depth}>\n`;
   };
 
   renderer.code = (codeInfo, maybeLang) => {
@@ -130,14 +225,36 @@ function buildRenderer(context) {
   };
 
   renderer.link = (tokenInfo, maybeTitle, maybeText) => {
-    const href = (typeof tokenInfo === 'object' ? tokenInfo.href : tokenInfo) || '';
+    const rawHref = (typeof tokenInfo === 'object' ? tokenInfo.href : tokenInfo) || '';
+    const href = rawHref.trim();
     const title = (typeof tokenInfo === 'object' ? tokenInfo.title : maybeTitle) || '';
     const text = (typeof tokenInfo === 'object' ? tokenInfo.text : maybeText) ?? '';
-
-    const safeHref = /^javascript:/i.test(href.trim()) ? '#' : href;
     const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
-    const extAttrs = isExternalHref(safeHref) ? ' target="_blank" rel="noopener noreferrer"' : '';
-    return `<a href="${escapeHtml(safeHref)}"${titleAttr}${extAttrs}>${text}</a>`;
+
+    if (!href || isDangerousHref(href)) {
+      return `<a href="#" data-md-broken="1"${titleAttr}>${text}</a>`;
+    }
+
+    if (isExternalHref(href)) {
+      return `<a href="${escapeHtml(href)}"${titleAttr} target="_blank" rel="noopener noreferrer">${text}</a>`;
+    }
+
+    if (href.startsWith('#')) {
+      const anchor = href.slice(1);
+      return `<a href="${escapeHtml(href)}" data-md-anchor="${escapeHtml(anchor)}"${titleAttr}>${text}</a>`;
+    }
+
+    const { fragment } = splitHref(href);
+    const resolved = resolveRelativePath(context.path, href);
+    if (!resolved) {
+      return `<a href="#" data-md-broken="1"${titleAttr}>${text}</a>`;
+    }
+
+    const hashHref = buildFileHashHref(resolved, context);
+    const fragAttrs = fragment
+      ? ` data-md-fragment="${escapeHtml(fragment)}" data-md-path="${escapeHtml(resolved)}"`
+      : '';
+    return `<a href="${escapeHtml(hashHref)}"${fragAttrs}${titleAttr}>${text}</a>`;
   };
 
   renderer.checkbox = (checkedInfo) => {
@@ -194,8 +311,40 @@ function installCopyHandler() {
   });
 }
 
+function installLinkHandler() {
+  if (linkHandlerInstalled) return;
+  linkHandlerInstalled = true;
+  document.addEventListener('click', (event) => {
+    const link = event.target.closest('.md-viewer a');
+    if (!link) return;
+
+    if (link.dataset.mdBroken === '1') {
+      event.preventDefault();
+      return;
+    }
+
+    if (typeof link.dataset.mdAnchor === 'string') {
+      event.preventDefault();
+      const viewer = link.closest('.md-viewer');
+      const target = findAnchorTarget(viewer, link.dataset.mdAnchor);
+      if (target) {
+        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      return;
+    }
+
+    if (link.dataset.mdFragment && link.dataset.mdPath) {
+      pendingAnchor = {
+        path: link.dataset.mdPath,
+        fragment: link.dataset.mdFragment,
+      };
+    }
+  });
+}
+
 export async function renderMarkdownToElement(markdown, containerElement, context = {}) {
   installCopyHandler();
+  installLinkHandler();
   const renderSeq = (containerElement._gitxRenderSeq || 0) + 1;
   containerElement._gitxRenderSeq = renderSeq;
 
@@ -225,6 +374,14 @@ export async function renderMarkdownToElement(markdown, containerElement, contex
       mermaidNodes.forEach((node) => initMermaidViewer(node));
     } catch {
       // Leave Mermaid block visible with raw source on render failure
+    }
+  }
+
+  if (pendingAnchor && context.path && pendingAnchor.path === context.path) {
+    const target = findAnchorTarget(containerElement, pendingAnchor.fragment);
+    pendingAnchor = null;
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   }
 }

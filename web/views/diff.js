@@ -1,32 +1,24 @@
 import { getDiff, getFile, getRawText, rawUrl } from '../api.js';
 import { renderBpmnToElement, unmountBpmn } from '../bpmn-viewer.js';
 import { renderMarkdownToElement } from '../markdown.js';
-import { clear, el, emptyState } from '../util.js';
+import {
+  clear,
+  el,
+  emptyState,
+  isBpmnPath,
+  isImagePath,
+  isMarkdownPath,
+  isRichRenderablePath,
+  isSvgPath,
+} from '../util.js';
 
-const MARKDOWN_EXT_RE = /\.(md|markdown|mdown|mkd|mkdn)$/i;
-const BPMN_EXT_RE = /\.bpmn$/i;
-const SVG_EXT_RE = /\.svg$/i;
-const RASTER_IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|ico|avif)$/i;
-
-export function isMarkdownPath(path) {
-  return MARKDOWN_EXT_RE.test(String(path || ''));
-}
-
-export function isBpmnPath(path) {
-  return BPMN_EXT_RE.test(String(path || ''));
-}
-
-export function isSvgPath(path) {
-  return SVG_EXT_RE.test(String(path || ''));
-}
-
-export function isImagePath(path) {
-  return isSvgPath(path) || RASTER_IMAGE_EXT_RE.test(String(path || ''));
-}
-
-export function isRichRenderablePath(path) {
-  return isMarkdownPath(path) || isBpmnPath(path) || isImagePath(path);
-}
+export {
+  isBpmnPath,
+  isImagePath,
+  isMarkdownPath,
+  isRichRenderablePath,
+  isSvgPath,
+};
 
 export function availableModesForFile(source, path) {
   const hasDiff = source !== 'local';
@@ -204,6 +196,7 @@ export async function renderFileViewer(container, params, state, onChangeMode, o
           source: params.source,
           path: params.path,
           oid: params.oid || '',
+          view: state.view,
         });
         return;
       }
