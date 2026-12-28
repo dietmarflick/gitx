@@ -77,6 +77,12 @@ try {
     $ExeDest = Join-Path $InstallDir 'gitx.exe'
     Copy-Item -Path (Join-Path $ExtractDir 'gitx.exe') -Destination $ExeDest -Force
 
+    $OpenPortSrc = Join-Path $ExtractDir 'open-port.ps1'
+    $OpenPortDest = Join-Path $InstallDir 'open-port.ps1'
+    if (Test-Path -Path $OpenPortSrc) {
+        Copy-Item -Path $OpenPortSrc -Destination $OpenPortDest -Force
+    }
+
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
     $pathEntries = if ($userPath) {
         $userPath -split ';' | Where-Object { $_ -ne '' }
@@ -95,6 +101,9 @@ try {
     }
 
     Write-Host "Installed gitx to $ExeDest"
+    if (Test-Path -Path $OpenPortDest) {
+        Write-Host "Installed open-port.ps1 to $OpenPortDest"
+    }
 
     function Register-ExplorerContextMenu {
         param([Parameter(Mandatory = $true)][string]$ExePath)
