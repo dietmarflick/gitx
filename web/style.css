@@ -272,6 +272,73 @@ html, body {
 
 .rail-spacer { flex: 1; }
 
+.nav-item[hidden],
+.tab-item[hidden],
+.repo-crumb[hidden],
+.repo-crumb-sep[hidden],
+.repo-switcher[hidden] {
+  display: none !important;
+}
+
+.repo-crumb {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-weight: 600;
+  padding: 2px 4px;
+  border-radius: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.repo-crumb:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.repo-crumb-sep {
+  color: var(--text-muted);
+  font-weight: 400;
+  user-select: none;
+}
+
+.repo-switcher {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 8px;
+  background: var(--bg-elev);
+  color: var(--text);
+  border: 1px solid var(--border);
+  max-width: 180px;
+  cursor: pointer;
+}
+
+.repo-switcher:hover,
+.repo-switcher:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.repo-git-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  margin-right: 4px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  flex-shrink: 0;
+  line-height: 1;
+}
+
+.repo-git-badge:hover {
+  opacity: 0.75;
+}
+
 .nav-item {
   display: flex;
   align-items: center;

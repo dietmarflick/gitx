@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use serde::Serialize;
@@ -43,6 +43,41 @@ impl ExploreStatus {
             Self::Conflicted => Some("U"),
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChildRepo {
+    pub name: String,
+    #[serde(skip_serializing)]
+    pub path: PathBuf,
+}
+
+/// Non-recursive, first-level scan for direct subdirectories containing `.git`.
+pub fn discover_child_repos(root: &Path) -> Vec<ChildRepo> {
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut repos = Vec::new();
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if matches!(
+            name.as_str(),
+            ".git" | "target" | "node_modules" | ".venv" | "__pycache__"
+        ) {
+            continue;
+        }
+        if path.is_dir() && path.join(".git").exists() {
+            repos.push(ChildRepo { name, path });
+        }
+    }
+    repos.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    repos
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

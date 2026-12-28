@@ -926,3 +926,28 @@ fn explore_collapse_and_expand_all_shortcut_and_button() {
             if matches!(s.last(), Some(ViewFrame::Explore(e)) if e.rows.len() == 2)
     ));
 }
+
+#[test]
+fn non_repo_hides_git_slash_commands() {
+    let non_repo_cmds: Vec<&str> = gitx::commands::filter_commands_for_context("/", false)
+        .into_iter()
+        .map(|c| c.name)
+        .collect();
+    assert_eq!(
+        non_repo_cmds,
+        vec!["/explore", "/web", "/clear", "/help", "/quit"]
+    );
+
+    let repo_cmds: Vec<&str> = gitx::commands::filter_commands_for_context("/", true)
+        .into_iter()
+        .map(|c| c.name)
+        .collect();
+    assert!(repo_cmds.contains(&"/commits"));
+    assert!(repo_cmds.contains(&"/tree"));
+    assert!(repo_cmds.contains(&"/changes"));
+    assert!(repo_cmds.contains(&"/branches"));
+    assert!(repo_cmds.contains(&"/fetch"));
+    assert!(repo_cmds.contains(&"/pull"));
+    assert!(repo_cmds.contains(&"/prs"));
+    assert!(repo_cmds.contains(&"/explore"));
+}

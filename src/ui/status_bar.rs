@@ -40,6 +40,13 @@ pub fn render_status_bar(frame: &mut Frame, area: Rect, app: &mut App, profile: 
             Style::default().fg(Palette::MUTED).bg(Palette::STATUS_BG),
         ));
     } else {
+        if let Some(child) = &app.active_child_repo {
+            let crumb = format!(" {} / {child} ", app.root_name());
+            left_spans.push(Span::styled(
+                truncate_to_width(&crumb, 28),
+                Style::default().fg(Palette::SUBTLE).bg(Palette::STATUS_BG),
+            ));
+        }
         let max_branch = match profile.tier {
             WidthTier::Compact => 14,
             WidthTier::Medium => 24,

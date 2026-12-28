@@ -1,4 +1,4 @@
-import { getConfig, getStatus, saveConfig, subscribeEvents } from './api.js';
+import { getConfig, getRepos, getStatus, saveConfig, subscribeEvents, switchRepo as apiSwitchRepo } from './api.js';
 import { initPalette } from './palette.js';
 import { initSplitter } from './splitter.js';
 import { branchDisplay, clear, el, emptyState } from './util.js';
@@ -21,11 +21,20 @@ const liveIndicator = document.getElementById('live-indicator');
 const state = {
   view: 'explore',
   inRepo: true,
+  rootIsRepo: true,
+  rootName: '',
+  activeRepo: null,
+  childRepos: [],
   detail: null, // { type: 'file' | 'commit', ... }
   wrap: localStorage.getItem('gitx.wrap') === '1',
   theme: localStorage.getItem('gitx.theme') || '',
   railCollapsed: localStorage.getItem('gitx.railCollapsed') !== '0',
 };
+
+const repoRootCrumb = document.getElementById('repo-root-crumb');
+const repoCrumbSep = document.getElementById('repo-crumb-sep');
+const repoNameEl = document.getElementById('repo-name');
+const repoSwitcher = document.getElementById('repo-switcher');
 
 if (state.theme) {
   document.documentElement.dataset.theme = state.theme;
@@ -119,6 +128,8 @@ const viewCtx = {
     renderCurrentDetail();
   },
   refreshStatus,
+  getChildRepos: () => new Set(state.childRepos),
+  switchRepo: (name) => handleSwitchRepo(name),
 };
 
 const views = {
@@ -204,11 +215,87 @@ async function switchView(viewName, { keepDetail = false, replace = false, skipH
   }
 }
 
+const updateHeaderBreadcrumb = (statusRepoName) => {
+  if (!state.rootIsRepo && state.activeRepo) {
+    const rootLabel = state.rootName || 'root';
+    repoRootCrumb.textContent = rootLabel;
+    repoRootCrumb.hidden = false;
+    repoCrumbSep.hidden = false;
+    repoNameEl.textContent = state.activeRepo;
+    document.title = `gitx — ${rootLabel} / ${state.activeRepo}`;
+  } else {
+    repoRootCrumb.hidden = true;
+    repoCrumbSep.hidden = true;
+    const label = statusRepoName || state.rootName || 'gitx';
+    repoNameEl.textContent = label;
+    document.title = `gitx — ${label}`;
+  }
+};
+
+const renderRepoSwitcher = () => {
+  if (!repoSwitcher) return;
+  const show = !state.rootIsRepo && (state.childRepos.length > 0 || Boolean(state.activeRepo));
+  repoSwitcher.hidden = !show;
+  if (!show) return;
+  clear(repoSwitcher);
+  repoSwitcher.appendChild(
+    el('option', {
+      value: '',
+      text: `Root: ${state.rootName || 'folder'}`,
+    }),
+  );
+  for (const name of state.childRepos) {
+    repoSwitcher.appendChild(
+      el('option', { value: name, text: name }),
+    );
+  }
+  repoSwitcher.value = state.activeRepo || '';
+};
+
+async function refreshRepos() {
+  try {
+    const data = await getRepos();
+    state.rootIsRepo = Boolean(data.root_is_repo);
+    state.rootName = data.root_name || '';
+    state.activeRepo = data.active_repo || null;
+    state.childRepos = Array.isArray(data.repos) ? data.repos : [];
+    renderRepoSwitcher();
+    updateHeaderBreadcrumb(repoNameEl.textContent);
+  } catch {
+    // Ignore transient repo-list refresh errors
+  }
+}
+
+async function handleSwitchRepo(name) {
+  const target = name ? String(name) : null;
+  try {
+    await apiSwitchRepo(target);
+  } catch (err) {
+    clear(detailPane);
+    detailPane.appendChild(emptyState('Switch failed', err.message || String(err)));
+    return;
+  }
+  state.detail = null;
+  showMobileDetail(false);
+  if (views.explore && typeof views.explore.reset === 'function') {
+    views.explore.reset();
+  }
+  await refreshRepos();
+  await refreshStatus();
+  await switchView('explore', { keepDetail: false, replace: true });
+}
+
+if (repoRootCrumb) {
+  repoRootCrumb.addEventListener('click', () => handleSwitchRepo(null));
+}
+if (repoSwitcher) {
+  repoSwitcher.addEventListener('change', (ev) => handleSwitchRepo(ev.target.value || null));
+}
+
 async function refreshStatus() {
   try {
     const status = await getStatus();
-    document.getElementById('repo-name').textContent = status.repo_name || 'gitx';
-    document.title = `gitx — ${status.repo_name || 'repo'}`;
+    updateHeaderBreadcrumb(status.repo_name || 'gitx');
     document.getElementById('branch-pill').textContent = branchDisplay(status);
 
     state.inRepo = Boolean(status.in_repo);
@@ -353,11 +440,12 @@ listSpacingRange.addEventListener('input', (ev) => applyListSpacing(ev.target.va
 
 const palette = initPalette([
   { name: '/explore', description: 'Browse repository files as a tree', action: () => switchView('explore') },
-  { name: '/changes', description: 'View staged, unstaged, and untracked changes', action: () => switchView('changes') },
-  { name: '/commits', description: 'Browse commit history', action: () => switchView('commits') },
-  { name: '/tree', description: 'Visual Git commit graph', action: () => switchView('tree') },
-  { name: '/branches', description: 'Browse and switch branches, fetch & pull (when clean)', action: () => switchView('branches') },
-  { name: '/prs', description: 'Browse open pull requests via gh/az (read-only)', action: () => switchView('prs') },
+  { name: '/changes', description: 'View staged, unstaged, and untracked changes', isAvailable: () => state.inRepo, action: () => switchView('changes') },
+  { name: '/commits', description: 'Browse commit history', isAvailable: () => state.inRepo, action: () => switchView('commits') },
+  { name: '/tree', description: 'Visual Git commit graph', isAvailable: () => state.inRepo, action: () => switchView('tree') },
+  { name: '/branches', description: 'Browse and switch branches, fetch & pull (when clean)', isAvailable: () => state.inRepo, action: () => switchView('branches') },
+  { name: '/prs', description: 'Browse open pull requests via gh/az (read-only)', isAvailable: () => state.inRepo, action: () => switchView('prs') },
+  { name: '/root', description: 'Switch back to root folder', isAvailable: () => !state.rootIsRepo && Boolean(state.activeRepo), action: () => handleSwitchRepo(null) },
   { name: '/settings', description: 'Theme, font size, and pull strategy (~/.gitx.conf)', action: openSettings },
   { name: '/theme', description: 'Toggle dark / light theme', action: toggleTheme },
   { name: '/help', description: 'Show keyboard and touch shortcuts', action: openHelp },
@@ -571,23 +659,23 @@ window.addEventListener('keydown', (ev) => {
     ev.preventDefault();
     setActivePane('list');
     switchView('explore');
-  } else if (ev.key === '2') {
+  } else if (ev.key === '2' && state.inRepo) {
     ev.preventDefault();
     setActivePane('list');
     switchView('changes');
-  } else if (ev.key === '3') {
+  } else if (ev.key === '3' && state.inRepo) {
     ev.preventDefault();
     setActivePane('list');
     switchView('commits');
-  } else if (ev.key === '4') {
+  } else if (ev.key === '4' && state.inRepo) {
     ev.preventDefault();
     setActivePane('list');
     switchView('tree');
-  } else if (ev.key === '5') {
+  } else if (ev.key === '5' && state.inRepo) {
     ev.preventDefault();
     setActivePane('list');
     switchView('branches');
-  } else if (ev.key === '6') {
+  } else if (ev.key === '6' && state.inRepo) {
     ev.preventDefault();
     setActivePane('list');
     switchView('prs');
@@ -735,6 +823,7 @@ async function boot() {
       }
     })
     .catch(() => {});
+  await refreshRepos();
   await refreshStatus();
   await applyHashRoute(location.hash, { isInitial: true });
 }

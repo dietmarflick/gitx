@@ -14,6 +14,27 @@ export function getStatus() {
   return fetchJson('/api/status');
 }
 
+export function getRepos() {
+  return fetchJson('/api/repos');
+}
+
+export async function switchRepo(name) {
+  const res = await fetch('/api/repos/switch', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: name || null }),
+  });
+  if (res.status === 401) {
+    throw new Error('Session unauthorized. Reopen the full URL printed by gitx.');
+  }
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    throw new Error(text || `Failed to switch repository (${res.status})`);
+  }
+  return res.json();
+}
+
 export function getChanges() {
   return fetchJson('/api/changes');
 }

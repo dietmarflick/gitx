@@ -6,8 +6,11 @@ export function initPalette(commands) {
   const list = document.getElementById('palette-list');
   const closeBtn = document.getElementById('palette-close');
 
+  const availableCommands = () =>
+    commands.filter((c) => !c.isAvailable || c.isAvailable());
+
   let activeIdx = 0;
-  let filtered = commands.slice();
+  let filtered = availableCommands();
 
   const render = () => {
     clear(list);
@@ -30,11 +33,12 @@ export function initPalette(commands) {
   };
 
   const updateFilter = () => {
+    const avail = availableCommands();
     const q = input.value.trim().toLowerCase().replace(/^\/+/, '');
     if (!q) {
-      filtered = commands.slice();
+      filtered = avail;
     } else {
-      filtered = commands.filter(
+      filtered = avail.filter(
         (c) => c.name.slice(1).includes(q) || c.description.toLowerCase().includes(q),
       );
     }

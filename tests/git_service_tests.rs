@@ -393,3 +393,29 @@ async fn branch_switch_fetch_pull_gated_on_clean_status() {
     assert!(git.fetch().await.is_ok());
     assert!(git.pull(PullStrategy::FfOnly).await.is_ok());
 }
+
+#[test]
+fn discover_child_repos_is_first_level_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    // First-level git repo (directory .git)
+    let repo_a = root.join("alpha");
+    fs::create_dir_all(repo_a.join(".git")).unwrap();
+
+    // First-level git repo (file .git, e.g. worktree/submodule)
+    let repo_b = root.join("Beta");
+    fs::create_dir_all(&repo_b).unwrap();
+    fs::write(repo_b.join(".git"), "gitdir: /tmp/somewhere\n").unwrap();
+
+    // Non-git folder containing a nested grandchild git repo (must NOT be returned)
+    let plain = root.join("plain");
+    fs::create_dir_all(plain.join("nested").join(".git")).unwrap();
+
+    // Regular file at root (must be ignored)
+    fs::write(root.join("notes.txt"), "hello").unwrap();
+
+    let found = gitx::explore::discover_child_repos(root);
+    let names: Vec<String> = found.into_iter().map(|r| r.name).collect();
+    assert_eq!(names, vec!["alpha", "Beta"]);
+}

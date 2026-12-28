@@ -91,8 +91,11 @@ pub fn render(
             "· "
         };
 
+        let is_child_repo = row.is_dir && row.depth == 0 && state.child_repos.contains(&row.name);
         let badge = if row.is_dir {
-            if row.status != ExploreStatus::Clean {
+            if is_child_repo {
+                if compact { " git" } else { " [git] " }
+            } else if row.status != ExploreStatus::Clean {
                 " • "
             } else {
                 ""
@@ -149,9 +152,14 @@ pub fn render(
             spans.push(Span::styled(" ".repeat(pad), base));
         }
         if !badge.is_empty() {
+            let badge_color = if is_child_repo {
+                Palette::GREEN
+            } else {
+                name_color
+            };
             spans.push(Span::styled(
                 badge,
-                base.fg(name_color).add_modifier(Modifier::BOLD),
+                base.fg(badge_color).add_modifier(Modifier::BOLD),
             ));
         }
 

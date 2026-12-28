@@ -180,7 +180,11 @@ async fn main() -> Result<()> {
     };
 
     let mut watcher = start_watcher_if_repo(git.as_ref(), &app_tx);
+    let opens_explore = git.is_none();
     let mut app = App::new(cwd, git, initial_status, app_tx.clone());
+    if opens_explore {
+        app.open_explore();
+    }
     if let Some(handle) = startup_web {
         app.handle_event(AppEvent::WebServerStarted(Box::new(handle)));
     }

@@ -381,14 +381,26 @@ fn render_interactive_header(frame: &mut Frame, area: Rect, app: &mut App, profi
             "Enter diff • v file • e edit • l log • Esc close",
         ),
         ViewFrame::Explore(s) => {
-            let label = match &s.display_prefix {
-                Some(pfx) => format!("Explore: {pfx} ({})", s.entries.len()),
-                None => format!("Explore ({})", s.entries.len()),
+            let scope = if let Some(child) = &s.active_child_repo {
+                format!("{} / {child}", app.root_name())
+            } else if let Some(pfx) = &s.display_prefix {
+                pfx.clone()
+            } else {
+                String::new()
             };
-            (
-                label,
-                "Enter view • ←→ fold • c fold all • e edit • Esc close",
-            )
+            let label = if scope.is_empty() {
+                format!("Explore ({})", s.entries.len())
+            } else {
+                format!("Explore: {scope} ({})", s.entries.len())
+            };
+            let hint = if !s.child_repos.is_empty() {
+                "o open repo • Enter view • ←→ fold • c fold all • Esc close"
+            } else if s.active_child_repo.is_some() {
+                "Enter view • ←→ fold • c fold all • /root back • Esc close"
+            } else {
+                "Enter view • ←→ fold • c fold all • e edit • Esc close"
+            };
+            (label, hint)
         }
         ViewFrame::Branches(s) => {
             let label = if s.action_in_flight {
