@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::convert::Infallible;
 use std::time::Duration;
 
@@ -19,7 +19,7 @@ use crate::explore::{
 };
 use crate::git::{
     BranchEntry, CommitEntry, CommitFileChange, DiffDocument, DiffSource, EditorFileDocument,
-    PrListResponse, RepoStatus, TreeRow, WorkingChange, WorkingChangeGroup,
+    GitService, PrListResponse, RepoStatus, TreeRow, WorkingChange, WorkingChangeGroup,
     branches::validate_branch_name, load_local_editor_file,
 };
 
@@ -34,12 +34,29 @@ fn repo_not_found_status(cwd: &std::path::Path) -> RepoStatus {
     RepoStatus::not_a_repo(name)
 }
 
+fn repo_status_key(status: &RepoStatus) -> &'static str {
+    if !status.in_repo {
+        "clean"
+    } else if status.conflicted_count > 0 {
+        "conflicted"
+    } else if status.unstaged_count > 0 {
+        "unstaged"
+    } else if status.staged_count > 0 {
+        "staged"
+    } else if status.untracked_count > 0 {
+        "untracked"
+    } else {
+        "clean"
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct ReposResponse {
     pub root_is_repo: bool,
     pub root_name: String,
     pub active_repo: Option<String>,
     pub repos: Vec<String>,
+    pub repo_statuses: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -48,19 +65,34 @@ pub struct SwitchRepoRequest {
 }
 
 pub async fn get_repos(State(state): State<WebState>) -> Json<ReposResponse> {
-    let repos = if state.root_is_repo {
-        Vec::new()
+    let (repos, repo_statuses) = if state.root_is_repo {
+        (Vec::new(), BTreeMap::new())
     } else {
-        discover_child_repos(&state.root_cwd)
+        let discovered = discover_child_repos(&state.root_cwd);
+        let status_futs = discovered.iter().map(|r| async {
+            let key = match GitService::discover(&r.path).await {
+                Ok(Some(svc)) => svc
+                    .status()
+                    .await
+                    .map(|s| repo_status_key(&s))
+                    .unwrap_or("clean"),
+                _ => "clean",
+            };
+            (r.name.clone(), key.to_string())
+        });
+        let statuses: BTreeMap<String, String> = futures::future::join_all(status_futs)
+            .await
             .into_iter()
-            .map(|r| r.name)
-            .collect()
+            .collect();
+        let names = discovered.into_iter().map(|r| r.name).collect();
+        (names, statuses)
     };
     Json(ReposResponse {
         root_is_repo: state.root_is_repo,
         root_name: state.root_name(),
         active_repo: state.active_repo(),
         repos,
+        repo_statuses,
     })
 }
 

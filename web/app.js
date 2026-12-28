@@ -25,6 +25,7 @@ const state = {
   rootName: '',
   activeRepo: null,
   childRepos: [],
+  childRepoStatuses: {},
   detail: null, // { type: 'file' | 'commit', ... }
   wrap: localStorage.getItem('gitx.wrap') === '1',
   theme: localStorage.getItem('gitx.theme') || '',
@@ -34,7 +35,10 @@ const state = {
 const repoRootCrumb = document.getElementById('repo-root-crumb');
 const repoCrumbSep = document.getElementById('repo-crumb-sep');
 const repoNameEl = document.getElementById('repo-name');
-const repoSwitcher = document.getElementById('repo-switcher');
+const repoSwitcherWrap = document.getElementById('repo-switcher-wrap');
+const repoNameBtn = document.getElementById('repo-name-btn');
+const repoNameBtnLabel = document.getElementById('repo-name-btn-label');
+const repoMenu = document.getElementById('repo-menu');
 
 if (state.theme) {
   document.documentElement.dataset.theme = state.theme;
@@ -129,6 +133,7 @@ const viewCtx = {
   },
   refreshStatus,
   getChildRepos: () => new Set(state.childRepos),
+  getChildRepoStatuses: () => state.childRepoStatuses,
   switchRepo: (name) => handleSwitchRepo(name),
 };
 
@@ -215,41 +220,92 @@ async function switchView(viewName, { keepDetail = false, replace = false, skipH
   }
 }
 
+const hasRepoSwitcher = () =>
+  !state.rootIsRepo && (state.childRepos.length > 0 || Boolean(state.activeRepo));
+
+const isRepoMenuOpen = () => Boolean(repoMenu && !repoMenu.hidden);
+
+const closeRepoMenu = () => {
+  if (!repoMenu || !repoNameBtn) return;
+  repoMenu.hidden = true;
+  repoNameBtn.setAttribute('aria-expanded', 'false');
+};
+
+const openRepoMenu = () => {
+  if (!repoMenu || !repoNameBtn || !hasRepoSwitcher()) return;
+  repoMenu.hidden = false;
+  repoNameBtn.setAttribute('aria-expanded', 'true');
+  const activeItem = repoMenu.querySelector('.repo-menu-item.active') || repoMenu.querySelector('.repo-menu-item');
+  if (activeItem) activeItem.focus();
+};
+
+const toggleRepoMenu = () => {
+  if (isRepoMenuOpen()) closeRepoMenu();
+  else openRepoMenu();
+};
+
 const updateHeaderBreadcrumb = (statusRepoName) => {
-  if (!state.rootIsRepo && state.activeRepo) {
+  const showSwitcher = hasRepoSwitcher();
+  if (showSwitcher && state.activeRepo) {
     const rootLabel = state.rootName || 'root';
     repoRootCrumb.textContent = rootLabel;
     repoRootCrumb.hidden = false;
     repoCrumbSep.hidden = false;
-    repoNameEl.textContent = state.activeRepo;
+    repoNameEl.hidden = true;
+    repoSwitcherWrap.hidden = false;
+    repoNameBtnLabel.textContent = state.activeRepo;
     document.title = `gitx — ${rootLabel} / ${state.activeRepo}`;
-  } else {
+  } else if (showSwitcher) {
+    const rootLabel = state.rootName || statusRepoName || 'gitx';
     repoRootCrumb.hidden = true;
     repoCrumbSep.hidden = true;
+    repoNameEl.hidden = true;
+    repoSwitcherWrap.hidden = false;
+    repoNameBtnLabel.textContent = rootLabel;
+    document.title = `gitx — ${rootLabel}`;
+  } else {
+    closeRepoMenu();
+    repoRootCrumb.hidden = true;
+    repoCrumbSep.hidden = true;
+    repoSwitcherWrap.hidden = true;
+    repoNameEl.hidden = false;
     const label = statusRepoName || state.rootName || 'gitx';
     repoNameEl.textContent = label;
     document.title = `gitx — ${label}`;
   }
 };
 
+const createMenuOption = (label, value, isActive) => {
+  const children = [
+    el('span', { class: 'repo-menu-label', text: label }),
+    isActive ? el('span', { class: 'repo-menu-check', text: '✓', 'aria-hidden': 'true' }) : null,
+  ].filter(Boolean);
+  return el('button', {
+    type: 'button',
+    class: `repo-menu-item${isActive ? ' active' : ''}`,
+    role: 'option',
+    'aria-selected': String(isActive),
+    onClick: () => handleSwitchRepo(value),
+  }, children);
+};
+
 const renderRepoSwitcher = () => {
-  if (!repoSwitcher) return;
-  const show = !state.rootIsRepo && (state.childRepos.length > 0 || Boolean(state.activeRepo));
-  repoSwitcher.hidden = !show;
-  if (!show) return;
-  clear(repoSwitcher);
-  repoSwitcher.appendChild(
-    el('option', {
-      value: '',
-      text: `Root: ${state.rootName || 'folder'}`,
-    }),
+  if (!repoMenu) return;
+  const show = hasRepoSwitcher();
+  if (!show) {
+    closeRepoMenu();
+    clear(repoMenu);
+    return;
+  }
+  clear(repoMenu);
+  repoMenu.appendChild(
+    createMenuOption(`Root: ${state.rootName || 'folder'}`, null, !state.activeRepo),
   );
   for (const name of state.childRepos) {
-    repoSwitcher.appendChild(
-      el('option', { value: name, text: name }),
+    repoMenu.appendChild(
+      createMenuOption(name, name, state.activeRepo === name),
     );
   }
-  repoSwitcher.value = state.activeRepo || '';
 };
 
 async function refreshRepos() {
@@ -259,6 +315,9 @@ async function refreshRepos() {
     state.rootName = data.root_name || '';
     state.activeRepo = data.active_repo || null;
     state.childRepos = Array.isArray(data.repos) ? data.repos : [];
+    state.childRepoStatuses = data.repo_statuses && typeof data.repo_statuses === 'object'
+      ? data.repo_statuses
+      : {};
     renderRepoSwitcher();
     updateHeaderBreadcrumb(repoNameEl.textContent);
   } catch {
@@ -267,6 +326,7 @@ async function refreshRepos() {
 }
 
 async function handleSwitchRepo(name) {
+  closeRepoMenu();
   const target = name ? String(name) : null;
   try {
     await apiSwitchRepo(target);
@@ -288,9 +348,34 @@ async function handleSwitchRepo(name) {
 if (repoRootCrumb) {
   repoRootCrumb.addEventListener('click', () => handleSwitchRepo(null));
 }
-if (repoSwitcher) {
-  repoSwitcher.addEventListener('change', (ev) => handleSwitchRepo(ev.target.value || null));
+if (repoNameBtn) {
+  repoNameBtn.addEventListener('click', () => toggleRepoMenu());
 }
+if (repoMenu) {
+  repoMenu.addEventListener('keydown', (ev) => {
+    const items = Array.from(repoMenu.querySelectorAll('.repo-menu-item'));
+    if (items.length === 0) return;
+    const idx = items.indexOf(document.activeElement);
+    if (ev.key === 'ArrowDown') {
+      ev.preventDefault();
+      items[(idx + 1) % items.length].focus();
+    } else if (ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      items[(idx - 1 + items.length) % items.length].focus();
+    } else if (ev.key === 'Home') {
+      ev.preventDefault();
+      items[0].focus();
+    } else if (ev.key === 'End') {
+      ev.preventDefault();
+      items[items.length - 1].focus();
+    }
+  });
+}
+document.addEventListener('pointerdown', (ev) => {
+  if (isRepoMenuOpen() && repoSwitcherWrap && !repoSwitcherWrap.contains(ev.target)) {
+    closeRepoMenu();
+  }
+});
 
 async function refreshStatus() {
   try {
@@ -304,6 +389,16 @@ async function refreshStatus() {
     });
     if (!state.inRepo && state.view !== 'explore') {
       switchView('explore', { keepDetail: true, replace: true });
+    }
+    const brandIcon = document.querySelector('.brand-icon');
+    if (brandIcon) {
+      brandIcon.classList.remove('status-conflicted', 'status-unstaged', 'status-staged', 'status-untracked');
+      if (status.in_repo) {
+        if (status.conflicted_count > 0) brandIcon.classList.add('status-conflicted');
+        else if (status.unstaged_count > 0) brandIcon.classList.add('status-unstaged');
+        else if (status.staged_count > 0) brandIcon.classList.add('status-staged');
+        else if (status.untracked_count > 0) brandIcon.classList.add('status-untracked');
+      }
     }
     const chips = document.getElementById('status-chips');
     clear(chips);
@@ -549,6 +644,11 @@ window.addEventListener('keydown', (ev) => {
   }
 
   if (ev.key === 'Escape') {
+    if (isRepoMenuOpen()) {
+      closeRepoMenu();
+      repoNameBtn.focus();
+      return;
+    }
     if (palette.isOpen()) { palette.close(); return; }
     if (!settingsBackdrop.hidden) { closeSettings(); return; }
     if (!helpBackdrop.hidden) { closeHelp(); return; }
