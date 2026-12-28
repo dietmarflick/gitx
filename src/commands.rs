@@ -9,7 +9,6 @@ pub enum SlashCommandId {
     Prs,
     Explore,
     Web,
-    Qr,
     Clear,
     Help,
     Quit,
@@ -77,12 +76,6 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
         name: "/web",
         description: "Start read-only browser UI (/web [port])",
         short_desc: "Web UI",
-    },
-    SlashCommand {
-        id: SlashCommandId::Qr,
-        name: "/qr",
-        description: "Show QR code for the running web UI URL",
-        short_desc: "Web QR code",
     },
     SlashCommand {
         id: SlashCommandId::Clear,

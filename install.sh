@@ -10,7 +10,7 @@ elif [ -n "${PREFIX:-}" ] && [ -d "$PREFIX/bin" ]; then
     # Termux / Android prefix
     INSTALL_DIR="$PREFIX/bin"
 else
-    INSTALL_DIR="${HOME}/.local/bin"
+    INSTALL_DIR="/usr/local/bin"
 fi
 
 OS="$(uname -s)"
@@ -89,8 +89,17 @@ if download_file "$CHECKSUMS_URL" "${TMP_DIR}/checksums.txt" 2>/dev/null; then
 fi
 
 tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "$TMP_DIR"
-mkdir -p "$INSTALL_DIR"
-install -m 0755 "${TMP_DIR}/gitx" "${INSTALL_DIR}/gitx"
+if { [ -d "$INSTALL_DIR" ] && [ -w "$INSTALL_DIR" ]; } || { [ ! -d "$INSTALL_DIR" ] && [ -w "$(dirname "$INSTALL_DIR")" ]; }; then
+    mkdir -p "$INSTALL_DIR"
+    install -m 0755 "${TMP_DIR}/gitx" "${INSTALL_DIR}/gitx"
+elif command -v sudo >/dev/null 2>&1; then
+    sudo mkdir -p "$INSTALL_DIR"
+    sudo install -m 0755 "${TMP_DIR}/gitx" "${INSTALL_DIR}/gitx"
+else
+    echo "Error: cannot write to ${INSTALL_DIR} and sudo is not available." >&2
+    echo "Set GITX_INSTALL_DIR to a writable directory, e.g. GITX_INSTALL_DIR=\"\${HOME}/.local/bin\"." >&2
+    exit 1
+fi
 
 echo "Installed gitx to ${INSTALL_DIR}/gitx"
 "${INSTALL_DIR}/gitx" --version
