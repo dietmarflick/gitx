@@ -8,11 +8,11 @@ use rand::RngCore;
 
 pub const TOKEN_COOKIE_NAME: &str = "gitx_token";
 
-/// Generates a 4-character lowercase hex token.
+/// Generates a 128-bit cryptographically random hex token (32 lowercase hex chars).
 pub fn generate_token() -> String {
-    let mut bytes = [0u8; 2];
+    let mut bytes = [0u8; 16];
     rand::rng().fill_bytes(&mut bytes);
-    let mut out = String::with_capacity(4);
+    let mut out = String::with_capacity(32);
     for b in bytes {
         out.push_str(&format!("{b:02x}"));
     }
@@ -33,43 +33,66 @@ pub fn constant_time_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
-/// Returns true only when `host` refers to loopback (`localhost`, `127.0.0.1`, `[::1]`)
-/// with an optional valid numeric port.
-pub fn is_allowed_host(host: &str) -> bool {
+/// Parses a `Host` header value into `(hostname, optional_port)`.
+fn parse_host_header(host: &str) -> Option<(&str, Option<u16>)> {
     let trimmed = host.trim();
-    if trimmed.is_empty() {
-        return false;
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+        || trimmed.contains('@')
+        || trimmed.bytes().any(|b| b.is_ascii_whitespace())
+    {
+        return None;
     }
 
     let (hostname, port_opt) = if let Some(rest) = trimmed.strip_prefix('[') {
-        let Some((ipv6, after)) = rest.split_once(']') else {
-            return false;
-        };
+        let (ipv6, after) = rest.split_once(']')?;
         let port = if after.is_empty() {
             None
-        } else if let Some(p) = after.strip_prefix(':') {
-            Some(p)
         } else {
-            return false;
+            Some(after.strip_prefix(':')?)
         };
         (ipv6, port)
     } else if let Some((h, p)) = trimmed.rsplit_once(':') {
         // Reject unbracketed IPv6 or multiple colons
         if h.contains(':') {
-            return false;
+            return None;
         }
         (h, Some(p))
     } else {
         (trimmed, None)
     };
 
-    if let Some(p) = port_opt
-        && (p.is_empty() || p.parse::<u16>().is_err())
-    {
-        return false;
+    if hostname.is_empty() {
+        return None;
     }
 
+    let port = match port_opt {
+        Some(p) => {
+            if p.is_empty() {
+                return None;
+            }
+            Some(p.parse::<u16>().ok()?)
+        }
+        None => None,
+    };
+
+    Some((hostname, port))
+}
+
+/// Returns true only when `host` refers to loopback (`localhost`, `127.0.0.1`, `[::1]`)
+/// with an optional valid numeric port.
+pub fn is_allowed_host(host: &str) -> bool {
+    let Some((hostname, _)) = parse_host_header(host) else {
+        return false;
+    };
     hostname.eq_ignore_ascii_case("localhost") || hostname == "127.0.0.1" || hostname == "::1"
+}
+
+/// Returns true when `host` is a syntactically valid HTTP `Host` header.
+pub fn is_valid_host_header(host: &str) -> bool {
+    parse_host_header(host).is_some()
 }
 
 /// Returns true if an `Origin` header matches an allowed loopback HTTP origin.
@@ -85,6 +108,21 @@ pub fn is_allowed_origin(origin: &str) -> bool {
         return false;
     }
     is_allowed_host(rest)
+}
+
+/// Returns true if an `Origin` header matches the request's `Host` header.
+pub fn is_same_origin(origin: &str, host: &str) -> bool {
+    let trimmed = origin.trim();
+    let Some(rest) = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    if rest.contains('/') || rest.contains('?') || rest.contains('#') || rest.contains('@') {
+        return false;
+    }
+    is_valid_host_header(rest) && rest.eq_ignore_ascii_case(host.trim())
 }
 
 pub fn extract_cookie_token(headers: &HeaderMap) -> Option<&str> {
@@ -164,20 +202,34 @@ pub fn resolve_safe_repo_path(base_dir: &Path, rel_path: &str) -> Result<PathBuf
     Ok(canon_target)
 }
 
-/// Middleware that enforces loopback-only `Host`/`Origin` headers and attaches security headers.
-pub async fn security_middleware(req: Request, next: Next) -> Response {
+/// Middleware that enforces `Host`/`Origin` validation and attaches security headers.
+///
+/// In loopback mode (`allow_network == false`), only loopback hosts/origins are allowed.
+/// In network mode (`allow_network == true`), any syntactically valid `Host` is allowed and
+/// `Origin` (when present) must match `Host`.
+pub async fn security_middleware(
+    State(allow_network): State<bool>,
+    req: Request,
+    next: Next,
+) -> Response {
     let headers = req.headers();
 
-    let host_ok = headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(is_allowed_host);
+    let host_header = headers.get(header::HOST).and_then(|v| v.to_str().ok());
+    let host_ok = match (allow_network, host_header) {
+        (false, Some(h)) => is_allowed_host(h),
+        (true, Some(h)) => is_valid_host_header(h),
+        (_, None) => false,
+    };
     if !host_ok {
         return (StatusCode::FORBIDDEN, "Forbidden host").into_response();
     }
 
     if let Some(origin) = headers.get(header::ORIGIN) {
-        let origin_ok = origin.to_str().ok().is_some_and(is_allowed_origin);
+        let origin_ok = match (allow_network, origin.to_str().ok(), host_header) {
+            (false, Some(o), _) => is_allowed_origin(o),
+            (true, Some(o), Some(h)) => is_same_origin(o, h),
+            _ => false,
+        };
         if !origin_ok {
             return (StatusCode::FORBIDDEN, "Forbidden origin").into_response();
         }
@@ -204,18 +256,16 @@ pub async fn security_middleware(req: Request, next: Next) -> Response {
     resp
 }
 
-/// Middleware requiring a valid `gitx_token` cookie on `/api/*` routes when auth is enabled.
+/// Middleware requiring a valid `gitx_token` cookie on `/api/*` routes.
 pub async fn require_auth_middleware(
-    State(expected_token): State<Option<String>>,
+    State(expected_token): State<String>,
     req: Request,
     next: Next,
 ) -> Response {
-    if let Some(token) = expected_token.as_deref() {
-        let valid =
-            extract_cookie_token(req.headers()).is_some_and(|tok| constant_time_eq(tok, token));
-        if !valid {
-            return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
-        }
+    let valid = extract_cookie_token(req.headers())
+        .is_some_and(|tok| constant_time_eq(tok, &expected_token));
+    if !valid {
+        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
     }
 
     let mut resp = next.run(req).await;

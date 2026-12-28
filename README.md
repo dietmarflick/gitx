@@ -36,7 +36,7 @@ gitx -C /path/to/repo
 gitx --web          # start web UI alongside the TUI on http://127.0.0.1:8787
 gitx -w 9000         # short form with custom port
 gitx -wl             # start web UI + TUI and launch default browser (--web --launch)
-gitx -wn             # start web UI + TUI without token auth (--web --no-auth, loopback-only)
+gitx -wn            # expose web UI on the network (--web --network, 0.0.0.0, token auth required)
 ```
 
 ## Features
@@ -65,6 +65,7 @@ Type `/` in the prompt (or tap the **` / `** pill at the bottom-right) to open a
 | :--- | :--- |
 | `/explore` | Browse folder files as a color-coded tree |
 | `/web [port]` | Start the read-only browser UI (loopback only, default port `8787`) |
+| `/qr` | Show a scannable QR code for the running web UI URL |
 | `/changes` | View staged, unstaged, and untracked changes |
 | `/commits` | Browse repository commit history |
 | `/tree` | Visual Git commit graph & branch topology |

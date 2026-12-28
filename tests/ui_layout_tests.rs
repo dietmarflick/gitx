@@ -135,7 +135,13 @@ fn slash_menu_filters_navigates_tabs_and_escapes() {
 
     send_key(&mut app, KeyCode::Char('/'));
     assert!(app.prompt.is_menu_open());
-    assert_eq!(app.prompt.filtered_commands().len(), 12);
+    assert_eq!(app.prompt.filtered_commands().len(), 13);
+    assert!(
+        app.prompt
+            .filtered_commands()
+            .iter()
+            .any(|c| c.id == SlashCommandId::Qr)
+    );
 
     send_key(&mut app, KeyCode::Char('c'));
     let filtered = app.prompt.filtered_commands();
