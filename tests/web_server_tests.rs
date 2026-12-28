@@ -10,9 +10,13 @@ use gitx::config::{
 };
 use gitx::git::GitService;
 use gitx::web::security::{
-    is_allowed_host, is_allowed_origin, resolve_safe_repo_path, validate_rel_path,
+    is_allowed_host, is_allowed_origin, is_same_origin, is_valid_host_header,
+    resolve_safe_repo_path, validate_rel_path,
 };
-use gitx::web::{is_gitx_tasklist_output, parse_windows_netstat_pids, start_server};
+use gitx::web::{
+    is_gitx_tasklist_output, parse_preferred_ipv4_from_ipconfig, parse_windows_netstat_pids,
+    render_qr_lines, start_server,
+};
 
 async fn raw_http_get(
     addr: std::net::SocketAddr,
@@ -95,6 +99,19 @@ fn host_and_origin_allowlist() {
     assert!(!is_allowed_origin("http://evil.com"));
     assert!(!is_allowed_origin("https://localhost.evil.com"));
     assert!(!is_allowed_origin("null"));
+
+    assert!(is_valid_host_header("192.168.1.5:8787"));
+    assert!(is_valid_host_header("my-host.local:8787"));
+    assert!(!is_valid_host_header("evil.com/path"));
+    assert!(!is_valid_host_header("user@evil.com:8787"));
+    assert!(!is_valid_host_header(""));
+
+    assert!(is_same_origin(
+        "http://192.168.1.5:8787",
+        "192.168.1.5:8787"
+    ));
+    assert!(!is_same_origin("http://evil.com", "192.168.1.5:8787"));
+    assert!(!is_same_origin("null", "192.168.1.5:8787"));
 }
 
 #[test]
@@ -166,7 +183,7 @@ fn config_parses_clamps_and_saves_font_size() {
 async fn web_server_enforces_auth_host_origin_and_serves_api() {
     let dir = init_temp_repo();
     let git = GitService::discover(dir.path()).await.unwrap();
-    let mut handle = start_server(dir.path().to_path_buf(), git, 0, true)
+    let mut handle = start_server(dir.path().to_path_buf(), git, 0, false)
         .await
         .expect("start server");
     let addr = handle.addr;
@@ -186,9 +203,10 @@ async fn web_server_enforces_auth_host_origin_and_serves_api() {
     let r = raw_http_get(addr, "/", &host, &[("Origin", "http://evil.example")]).await;
     assert_eq!(status_code(&r), 403);
 
-    // Valid token (4 chars) -> 303 redirect setting HttpOnly SameSite=Strict cookie
-    assert!(handle.auth_enabled);
-    assert_eq!(handle.token.len(), 4);
+    // Valid token (32 hex chars / 128-bit) -> 303 redirect setting HttpOnly SameSite=Lax cookie
+    assert!(!handle.allow_network);
+    assert_eq!(handle.token.len(), 32);
+    assert!(handle.token.chars().all(|c| c.is_ascii_hexdigit()));
     assert!(handle.url.ends_with(&format!("/t/{}", handle.token)));
     let token_path = format!("/t/{}", handle.token);
     let r = raw_http_get(addr, &token_path, &host, &[]).await;
@@ -261,7 +279,7 @@ async fn web_server_enforces_auth_host_origin_and_serves_api() {
     assert_eq!(status_code(&r), 400);
 
     // Port already in use returns clear error
-    let err = start_server(dir.path().to_path_buf(), None, addr.port(), true)
+    let err = start_server(dir.path().to_path_buf(), None, addr.port(), false)
         .await
         .expect_err("should fail on port in use");
     assert!(err.to_string().contains("already in use"));
@@ -299,7 +317,7 @@ async fn web_server_serves_vendor_assets_and_raw_files() {
     assert!(add.status.success());
 
     let git = GitService::discover(dir.path()).await.unwrap();
-    let mut handle = start_server(dir.path().to_path_buf(), git, 0, true)
+    let mut handle = start_server(dir.path().to_path_buf(), git, 0, false)
         .await
         .expect("start server");
     let addr = handle.addr;
@@ -452,26 +470,110 @@ Aktive Verbindungen
 }
 
 #[tokio::test]
-async fn web_server_without_auth_allows_direct_access() {
+async fn web_server_network_mode_enforces_auth_and_same_origin() {
     let dir = init_temp_repo();
     let git = GitService::discover(dir.path()).await.unwrap();
-    let mut handle = start_server(dir.path().to_path_buf(), git, 0, false)
+    let mut handle = start_server(dir.path().to_path_buf(), git, 0, true)
         .await
-        .expect("start server without auth");
-    let addr = handle.addr;
-    let host = addr.to_string();
-    assert!(!handle.auth_enabled);
-    assert_eq!(handle.url, format!("http://{addr}/"));
+        .expect("start server in network mode");
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], handle.addr.port()));
+    let lan_host = format!("192.168.1.50:{}", handle.addr.port());
+    let lan_origin = format!("http://{lan_host}");
 
-    let r = raw_http_get(addr, "/", &host, &[]).await;
-    assert_eq!(status_code(&r), 200);
-    let r = raw_http_get(addr, "/api/status", &host, &[]).await;
+    assert!(handle.allow_network);
+    assert!(handle.addr.ip().is_unspecified());
+    assert_eq!(handle.token.len(), 32);
+
+    // Non-loopback Host is accepted, but auth is still required.
+    let r = raw_http_get(addr, "/", &lan_host, &[]).await;
+    assert_eq!(status_code(&r), 401);
+    let r = raw_http_get(addr, "/api/status", &lan_host, &[]).await;
+    assert_eq!(status_code(&r), 401);
+
+    // Matching Origin is allowed; cross-origin is rejected.
+    let r = raw_http_get(addr, "/", &lan_host, &[("Origin", &lan_origin)]).await;
+    assert_eq!(status_code(&r), 401);
+    let r = raw_http_get(addr, "/", &lan_host, &[("Origin", "http://evil.example")]).await;
+    assert_eq!(status_code(&r), 403);
+
+    // Malformed Host is rejected.
+    let r = raw_http_get(addr, "/", "evil.example/bad", &[]).await;
+    assert_eq!(status_code(&r), 403);
+
+    // Full-length token login and API access work with LAN Host.
+    let login = raw_http_get(
+        addr,
+        &format!("/t/{}", handle.token),
+        &lan_host,
+        &[("Origin", &lan_origin)],
+    )
+    .await;
+    assert_eq!(status_code(&login), 303);
+    let set_cookie = header_value(&login, "set-cookie").expect("set-cookie header");
+    let cookie = set_cookie.split(';').next().unwrap();
+
+    let r = raw_http_get(addr, "/api/status", &lan_host, &[("Cookie", cookie)]).await;
     assert_eq!(status_code(&r), 200);
     assert!(r.contains("\"in_repo\":true"));
 
-    // Foreign Host is still rejected even with auth disabled.
-    let r = raw_http_get(addr, "/", "evil.example:8787", &[]).await;
-    assert_eq!(status_code(&r), 403);
-
     handle.stop();
+}
+
+#[test]
+fn render_qr_lines_produces_half_block_square_with_quiet_zone() {
+    let lines = render_qr_lines("http://192.168.1.50:8787/t/0123456789abcdef0123456789abcdef")
+        .expect("render qr");
+    assert!(lines.len() >= 15);
+    let widths: Vec<usize> = lines
+        .iter()
+        .map(|l| l.spans.iter().map(|s| s.content.chars().count()).sum())
+        .collect();
+    let expected_w = widths[0];
+    assert!(widths.iter().all(|&w| w == expected_w));
+    // Top row is part of the 2-module white quiet zone.
+    assert!(lines[0].spans[0].content.chars().all(|c| c == ' '));
+    // Body contains dark half/full block characters.
+    assert!(lines.iter().any(|l| {
+        l.spans[0]
+            .content
+            .chars()
+            .any(|c| matches!(c, '█' | '▀' | '▄'))
+    }));
+}
+
+#[test]
+fn parse_preferred_ipv4_from_ipconfig_skips_wsl_and_prefers_192_168() {
+    let sample_en = "\
+Ethernet adapter vEthernet (WSL (Hyper-V firewall)):
+
+   IPv4 Address. . . . . . . . . . . : 172.23.160.1
+   Subnet Mask . . . . . . . . . . . : 255.255.240.0
+
+Wireless LAN adapter Wi-Fi:
+
+   IPv4 Address. . . . . . . . . . . : 192.168.0.119(Preferred)
+   Subnet Mask . . . . . . . . . . . : 255.255.255.0
+";
+    assert_eq!(
+        parse_preferred_ipv4_from_ipconfig(sample_en)
+            .unwrap()
+            .to_string(),
+        "192.168.0.119"
+    );
+
+    let sample_de = "\
+Ethernet-Adapter vEthernet (WSL):
+
+   IPv4-Adresse  . . . . . . . . . . : 172.23.160.1
+
+Drahtlos-LAN-Adapter WLAN:
+
+   IPv4-Adresse  . . . . . . . . . . : 192.168.0.42(Bevorzugt)
+";
+    assert_eq!(
+        parse_preferred_ipv4_from_ipconfig(sample_de)
+            .unwrap()
+            .to_string(),
+        "192.168.0.42"
+    );
 }

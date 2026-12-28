@@ -49,9 +49,9 @@ struct Cli {
     #[arg(short = 'l', long = "launch")]
     launch: bool,
 
-    /// Disable token authentication for the web UI (still loopback-only)
-    #[arg(short = 'n', long = "no-auth")]
-    no_auth: bool,
+    /// Expose the web UI on all network interfaces (0.0.0.0) instead of loopback only
+    #[arg(short = 'n', long = "network")]
+    network: bool,
 
     /// Kill any existing gitx instance listening on the same port
     #[arg(short = 'k', long = "force-kill")]
@@ -130,7 +130,7 @@ async fn main() -> Result<()> {
             ));
         }
         let mut handle =
-            gitx::web::start_server(cwd.clone(), git.clone(), port, !cli.no_auth).await?;
+            gitx::web::start_server(cwd.clone(), git.clone(), port, cli.network).await?;
         if cli.launch
             && let Err(err) = open_default_browser(handle.url())
         {
@@ -143,8 +143,14 @@ async fn main() -> Result<()> {
             }
             println!("gitx web UI:");
             println!("{}", handle.url());
-            if cli.no_auth {
-                println!("Listening on 127.0.0.1 only, auth disabled (press Ctrl+C to stop)");
+            if let Some(net_url) = &handle.network_url {
+                println!("Network: {net_url}");
+            }
+            if cli.network {
+                println!(
+                    "Listening on {} (network accessible, HTTP without TLS — press Ctrl+C to stop)",
+                    handle.addr
+                );
             } else {
                 println!("Listening on 127.0.0.1 only (press Ctrl+C to stop)");
             }

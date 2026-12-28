@@ -2,7 +2,7 @@ pub mod api;
 pub mod assets;
 pub mod security;
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -13,6 +13,9 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
+use qrcode::{Color as QrColor, QrCode};
+use ratatui::style::{Color, Style};
+use ratatui::text::{Line, Span};
 use serde::Deserialize;
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -34,7 +37,7 @@ pub struct WebState {
     pub cwd: PathBuf,
     pub git: Option<GitService>,
     pub token: String,
-    pub auth_enabled: bool,
+    pub allow_network: bool,
     pub changes_tx: broadcast::Sender<()>,
 }
 
@@ -42,7 +45,8 @@ pub struct ServerHandle {
     pub addr: SocketAddr,
     pub token: String,
     pub url: String,
-    pub auth_enabled: bool,
+    pub allow_network: bool,
+    pub network_url: Option<String>,
     shutdown_tx: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<()>>,
     _watcher: Option<Arc<RepoWatcher>>,
@@ -119,15 +123,6 @@ async fn index_handler(
     headers: HeaderMap,
     Query(q): Query<IndexQuery>,
 ) -> Response {
-    if !state.auth_enabled {
-        return (
-            StatusCode::OK,
-            [(header::CACHE_CONTROL, "no-store")],
-            Html(assets::INDEX_HTML),
-        )
-            .into_response();
-    }
-
     if let Some(tok) = q.t.as_deref() {
         if constant_time_eq(tok, &state.token) {
             return redirect_with_auth_cookie(&state.token);
@@ -154,7 +149,7 @@ fn unauthorized_html() -> Response {
         StatusCode::UNAUTHORIZED,
         [(header::CACHE_CONTROL, "no-store")],
         Html(
-            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>gitx – Sign in</title><style>body{font-family:system-ui,sans-serif;background:#0f1117;color:#e6edf3;display:grid;place-items:center;min-height:100dvh;margin:0;padding:1.5rem}.card{width:100%;max-width:380px;background:#161b22;border:1px solid #30363d;border-radius:12px;padding:1.5rem;box-sizing:border-box}h1{margin:0 0 .5rem;font-size:1.25rem}p{margin:0 0 1.25rem;color:#8b949e;line-height:1.5;font-size:.95rem}form{display:flex;gap:.5rem}input{flex:1;min-width:0;font-family:ui-monospace,monospace;font-size:1.15rem;letter-spacing:.2em;text-align:center;padding:.65rem .75rem;border-radius:8px;border:1px solid #30363d;background:#0d1117;color:#e6edf3;outline:none}input:focus{border-color:#58a6ff}button{padding:.65rem 1.1rem;border-radius:8px;border:none;background:#238636;color:#fff;font-size:.95rem;font-weight:600;cursor:pointer}button:hover{background:#2ea043}</style></head><body><div class=\"card\"><h1>Authentication required</h1><p>Enter the 4-character token printed by <code>gitx</code> (after <code>/t/</code>), or open the full URL.</p><form action=\"/\" method=\"get\"><input type=\"text\" name=\"t\" placeholder=\"code\" maxlength=\"16\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" autofocus required><button type=\"submit\">Open</button></form></div></body></html>",
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>gitx – Sign in</title><style>body{font-family:system-ui,sans-serif;background:#0f1117;color:#e6edf3;display:grid;place-items:center;min-height:100dvh;margin:0;padding:1.5rem}.card{width:100%;max-width:460px;background:#161b22;border:1px solid #30363d;border-radius:12px;padding:1.5rem;box-sizing:border-box}h1{margin:0 0 .5rem;font-size:1.25rem}p{margin:0 0 1.25rem;color:#8b949e;line-height:1.5;font-size:.95rem}form{display:flex;gap:.5rem}input{flex:1;min-width:0;font-family:ui-monospace,monospace;font-size:.9rem;letter-spacing:.04em;text-align:center;padding:.65rem .75rem;border-radius:8px;border:1px solid #30363d;background:#0d1117;color:#e6edf3;outline:none}input:focus{border-color:#58a6ff}button{padding:.65rem 1.1rem;border-radius:8px;border:none;background:#238636;color:#fff;font-size:.95rem;font-weight:600;cursor:pointer}button:hover{background:#2ea043}</style></head><body><div class=\"card\"><h1>Authentication required</h1><p>Enter the token printed by <code>gitx</code> (after <code>/t/</code>), or open the full URL.</p><form action=\"/\" method=\"get\"><input type=\"text\" name=\"t\" placeholder=\"token\" maxlength=\"64\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" autofocus required><button type=\"submit\">Open</button></form></div></body></html>",
         ),
     )
         .into_response()
@@ -165,7 +160,7 @@ async fn asset_handler(Path(path): Path<String>) -> Response {
 }
 
 pub fn build_router(state: WebState) -> Router {
-    let auth_state = state.auth_enabled.then(|| state.token.clone());
+    let allow_network = state.allow_network;
     let api_router = Router::new()
         .route("/status", get(api::get_status))
         .route("/changes", get(api::get_changes))
@@ -184,7 +179,7 @@ pub fn build_router(state: WebState) -> Router {
         .route("/config", get(api::get_config).post(api::update_config))
         .route("/events", get(api::get_events))
         .route_layer(middleware::from_fn_with_state(
-            auth_state,
+            state.token.clone(),
             require_auth_middleware,
         ));
 
@@ -193,7 +188,10 @@ pub fn build_router(state: WebState) -> Router {
         .route("/t/{token}", get(token_login_handler))
         .route("/assets/{*path}", get(asset_handler))
         .nest("/api", api_router)
-        .layer(middleware::from_fn(security_middleware))
+        .layer(middleware::from_fn_with_state(
+            allow_network,
+            security_middleware,
+        ))
         .with_state(state)
 }
 
@@ -324,18 +322,134 @@ pub fn is_gitx_tasklist_output(output: &str) -> bool {
     })
 }
 
+fn is_virtual_adapter_header(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    lower.contains("wsl")
+        || lower.contains("vethernet")
+        || lower.contains("docker")
+        || lower.contains("hyper-v")
+        || lower.contains("virtualbox")
+        || lower.contains("vmware")
+        || lower.contains("loopback")
+}
+
+fn ipv4_lan_priority(ip: std::net::Ipv4Addr) -> u8 {
+    let o = ip.octets();
+    if o[0] == 192 && o[1] == 168 {
+        0
+    } else if o[0] == 10 {
+        1
+    } else if o[0] == 172 && (16..=31).contains(&o[1]) {
+        2
+    } else {
+        3
+    }
+}
+
+/// Parses `ipconfig` / `ipconfig.exe` output and returns the preferred non-virtual LAN IPv4
+/// address (prioritizing `192.168.*`, then `10.*`, then `172.16.0.0/12`).
+pub fn parse_preferred_ipv4_from_ipconfig(output: &str) -> Option<IpAddr> {
+    let mut best: Option<(u8, std::net::Ipv4Addr)> = None;
+    let mut skip_adapter = false;
+
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // Adapter section headers start at column 0 and end with ':'.
+        if !line.starts_with(char::is_whitespace) && trimmed.ends_with(':') {
+            skip_adapter = is_virtual_adapter_header(trimmed);
+            continue;
+        }
+        if skip_adapter {
+            continue;
+        }
+        if !trimmed.to_ascii_lowercase().contains("ipv4") {
+            continue;
+        }
+        let Some((_, rhs)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let candidate = rhs
+            .trim()
+            .split(|c: char| c.is_ascii_whitespace() || c == '(')
+            .next()
+            .unwrap_or("");
+        let Ok(ip) = candidate.parse::<std::net::Ipv4Addr>() else {
+            continue;
+        };
+        if ip.is_loopback() || ip.is_unspecified() || ip.is_link_local() {
+            continue;
+        }
+        let prio = ipv4_lan_priority(ip);
+        if best.is_none_or(|(best_prio, _)| prio < best_prio) {
+            best = Some((prio, ip));
+        }
+    }
+
+    best.map(|(_, ip)| IpAddr::V4(ip))
+}
+
+fn detect_wsl_host_lan_ip() -> Option<IpAddr> {
+    #[cfg(target_os = "linux")]
+    {
+        let version = std::fs::read_to_string("/proc/version").ok()?;
+        let lower = version.to_ascii_lowercase();
+        if !lower.contains("microsoft") && !lower.contains("wsl") {
+            return None;
+        }
+        let out = std::process::Command::new("ipconfig.exe").output().ok()?;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        parse_preferred_ipv4_from_ipconfig(&stdout)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+fn detect_local_ip() -> Option<IpAddr> {
+    if let Some(ip) = detect_wsl_host_lan_ip() {
+        return Some(ip);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(out) = std::process::Command::new("ipconfig").output() {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            if let Some(ip) = parse_preferred_ipv4_from_ipconfig(&stdout) {
+                return Some(ip);
+            }
+        }
+    }
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    // Does not send any packets; queries the OS routing table for the outbound interface IP.
+    socket.connect("8.8.8.8:80").ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    if ip.is_loopback() || ip.is_unspecified() {
+        None
+    } else {
+        Some(ip)
+    }
+}
+
 pub async fn start_server(
     cwd: PathBuf,
     git: Option<GitService>,
     port: u16,
-    auth_enabled: bool,
+    allow_network: bool,
 ) -> Result<ServerHandle> {
-    let bind_addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let bind_ip = if allow_network {
+        [0, 0, 0, 0]
+    } else {
+        [127, 0, 0, 1]
+    };
+    let bind_addr = SocketAddr::from((bind_ip, port));
     let listener = TcpListener::bind(bind_addr).await.map_err(|err| {
         if err.kind() == std::io::ErrorKind::AddrInUse {
-            anyhow!("Port {port} is already in use on 127.0.0.1. Try a different port with --web <port> or /web <port>.")
+            anyhow!("Port {port} is already in use on {}. Try a different port with --web <port> or /web <port>.", bind_addr.ip())
         } else {
-            anyhow!("Failed to bind 127.0.0.1:{port}: {err}")
+            anyhow!("Failed to bind {bind_addr}: {err}")
         }
     })?;
     let addr = listener
@@ -370,14 +484,15 @@ pub async fn start_server(
         cwd,
         git,
         token: token.clone(),
-        auth_enabled,
+        allow_network,
         changes_tx,
     };
     let app = build_router(state);
-    let url = if auth_enabled {
-        format!("http://{addr}/t/{token}")
+    let url = format!("http://127.0.0.1:{}/t/{token}", addr.port());
+    let network_url = if allow_network {
+        detect_local_ip().map(|ip| format!("http://{ip}:{}/t/{token}", addr.port()))
     } else {
-        format!("http://{addr}/")
+        None
     };
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
@@ -392,10 +507,53 @@ pub async fn start_server(
         addr,
         token,
         url,
-        auth_enabled,
+        allow_network,
+        network_url,
         shutdown_tx: Some(shutdown_tx),
         task: Some(task),
         _watcher: watcher,
         watcher_bridge,
     })
+}
+
+/// Renders `text` as a scannable Unicode half-block QR code with a white quiet zone.
+pub fn render_qr_lines(text: &str) -> Result<Vec<Line<'static>>> {
+    let code =
+        QrCode::new(text.as_bytes()).map_err(|err| anyhow!("failed to encode QR code: {err:?}"))?;
+    let width = code.width();
+    let colors = code.to_colors();
+    let quiet: isize = 2;
+    let total = width as isize + quiet * 2;
+    let qr_style = Style::default().fg(Color::Black).bg(Color::White);
+
+    let is_dark = |x: isize, y: isize| -> bool {
+        if x < 0 || y < 0 || x >= width as isize || y >= width as isize {
+            false
+        } else {
+            colors[y as usize * width + x as usize] == QrColor::Dark
+        }
+    };
+
+    let mut lines = Vec::new();
+    let mut y = -quiet;
+    while y < width as isize + quiet {
+        let mut row = String::with_capacity(total as usize);
+        let mut x = -quiet;
+        while x < width as isize + quiet {
+            let top = is_dark(x, y);
+            let bottom = is_dark(x, y + 1);
+            let ch = match (top, bottom) {
+                (true, true) => '█',
+                (true, false) => '▀',
+                (false, true) => '▄',
+                (false, false) => ' ',
+            };
+            row.push(ch);
+            x += 1;
+        }
+        lines.push(Line::from(Span::styled(row, qr_style)));
+        y += 2;
+    }
+
+    Ok(lines)
 }
