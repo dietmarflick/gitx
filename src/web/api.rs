@@ -14,7 +14,9 @@ use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
 
 use crate::config::GitxConfig;
-use crate::explore::{ExploreFileEntry, compute_display_prefix, load_explore_entries};
+use crate::explore::{
+    ExploreFileEntry, compute_display_prefix, discover_child_repos, load_explore_entries,
+};
 use crate::git::{
     BranchEntry, CommitEntry, CommitFileChange, DiffDocument, DiffSource, EditorFileDocument,
     PrListResponse, RepoStatus, TreeRow, WorkingChange, WorkingChangeGroup,
@@ -24,22 +26,60 @@ use crate::git::{
 use super::WebState;
 use super::security::{is_valid_oid, resolve_safe_repo_path, validate_rel_path};
 
-fn repo_not_found_status(state: &WebState) -> RepoStatus {
-    let name = state
-        .cwd
+fn repo_not_found_status(cwd: &std::path::Path) -> RepoStatus {
+    let name = cwd
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| state.cwd.display().to_string());
+        .unwrap_or_else(|| cwd.display().to_string());
     RepoStatus::not_a_repo(name)
 }
 
+#[derive(Debug, Serialize)]
+pub struct ReposResponse {
+    pub root_is_repo: bool,
+    pub root_name: String,
+    pub active_repo: Option<String>,
+    pub repos: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SwitchRepoRequest {
+    pub name: Option<String>,
+}
+
+pub async fn get_repos(State(state): State<WebState>) -> Json<ReposResponse> {
+    let repos = if state.root_is_repo {
+        Vec::new()
+    } else {
+        discover_child_repos(&state.root_cwd)
+            .into_iter()
+            .map(|r| r.name)
+            .collect()
+    };
+    Json(ReposResponse {
+        root_is_repo: state.root_is_repo,
+        root_name: state.root_name(),
+        active_repo: state.active_repo(),
+        repos,
+    })
+}
+
+pub async fn switch_repo(
+    State(state): State<WebState>,
+    Json(req): Json<SwitchRepoRequest>,
+) -> Result<Json<RepoStatus>, (StatusCode, String)> {
+    let status = state.switch_repo(req.name).await?;
+    Ok(Json(status))
+}
+
 pub async fn get_status(State(state): State<WebState>) -> Json<RepoStatus> {
-    let status = match &state.git {
+    let (cwd, git) = state.snapshot();
+    let status = match &git {
         Some(svc) => svc
             .status()
             .await
             .unwrap_or_else(|_| RepoStatus::not_a_repo(svc.repo_name())),
-        None => repo_not_found_status(&state),
+        None => repo_not_found_status(&cwd),
     };
     Json(status)
 }
@@ -54,12 +94,13 @@ pub struct ChangesResponse {
 }
 
 pub async fn get_changes(State(state): State<WebState>) -> Json<ChangesResponse> {
-    let status = match &state.git {
+    let (cwd, git) = state.snapshot();
+    let status = match &git {
         Some(svc) => svc
             .status()
             .await
             .unwrap_or_else(|_| RepoStatus::not_a_repo(svc.repo_name())),
-        None => repo_not_found_status(&state),
+        None => repo_not_found_status(&cwd),
     };
     let mut staged = Vec::new();
     let mut unstaged = Vec::new();
@@ -90,16 +131,17 @@ pub struct ExploreResponse {
 pub async fn get_explore(
     State(state): State<WebState>,
 ) -> Result<Json<ExploreResponse>, (StatusCode, String)> {
-    let changes = match &state.git {
+    let (cwd, git) = state.snapshot();
+    let changes = match &git {
         Some(svc) => svc.status().await.map(|s| s.changes).unwrap_or_default(),
         None => Vec::new(),
     };
-    let entries = load_explore_entries(&state.cwd, state.git.as_ref(), &changes)
+    let entries = load_explore_entries(&cwd, git.as_ref(), &changes)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let display_prefix = compute_display_prefix(&state.cwd, state.git.as_ref());
+    let display_prefix = compute_display_prefix(&cwd, git.as_ref());
     Ok(Json(ExploreResponse {
-        in_repo: state.git.is_some(),
+        in_repo: git.is_some(),
         display_prefix,
         entries,
     }))
@@ -125,7 +167,8 @@ pub async fn get_commits(
     State(state): State<WebState>,
     Query(q): Query<CommitsQuery>,
 ) -> Result<Json<CommitsResponse>, (StatusCode, String)> {
-    let Some(svc) = &state.git else {
+    let (_, git) = state.snapshot();
+    let Some(svc) = &git else {
         return Ok(Json(CommitsResponse {
             commits: Vec::new(),
             has_more: false,
@@ -173,7 +216,8 @@ pub async fn get_commit_files(
     if !is_valid_oid(&oid) {
         return Err((StatusCode::BAD_REQUEST, "Invalid commit id".to_string()));
     }
-    let Some(svc) = &state.git else {
+    let (_, git) = state.snapshot();
+    let Some(svc) = &git else {
         return Err((StatusCode::BAD_REQUEST, "Not a git repository".to_string()));
     };
     let files = svc
@@ -192,7 +236,8 @@ pub async fn get_tree(
     State(state): State<WebState>,
     Query(q): Query<TreeQuery>,
 ) -> Result<Json<Vec<TreeRow>>, (StatusCode, String)> {
-    let Some(svc) = &state.git else {
+    let (_, git) = state.snapshot();
+    let Some(svc) = &git else {
         return Ok(Json(Vec::new()));
     };
     let limit = q.limit.unwrap_or(150).clamp(1, 500);
@@ -239,7 +284,8 @@ pub async fn get_diff(
     State(state): State<WebState>,
     Query(q): Query<DiffQuery>,
 ) -> Result<Json<DiffDocument>, (StatusCode, String)> {
-    let Some(svc) = &state.git else {
+    let (_, git) = state.snapshot();
+    let Some(svc) = &git else {
         return Err((StatusCode::BAD_REQUEST, "Not a git repository".to_string()));
     };
     let source = parse_diff_source(&q)?;
@@ -268,17 +314,18 @@ pub async fn get_file(
 ) -> Result<Json<EditorFileDocument>, (StatusCode, String)> {
     let clean_path =
         validate_rel_path(&q.path).map_err(|code| (code, "Invalid path".to_string()))?;
+    let (cwd, git) = state.snapshot();
 
-    if q.source == "local" || state.git.is_none() {
-        resolve_safe_repo_path(&state.cwd, &clean_path)
+    if q.source == "local" || git.is_none() {
+        resolve_safe_repo_path(&cwd, &clean_path)
             .map_err(|code| (code, "Access denied".to_string()))?;
-        let doc = load_local_editor_file(&state.cwd, &clean_path)
+        let doc = load_local_editor_file(&cwd, &clean_path)
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         return Ok(Json(doc));
     }
 
-    let svc = state.git.as_ref().unwrap();
+    let svc = git.as_ref().unwrap();
     let source = parse_diff_source(&q)?;
     if matches!(
         source,
@@ -351,8 +398,9 @@ pub async fn get_raw(
 ) -> Result<Response, (StatusCode, String)> {
     let clean_path =
         validate_rel_path(&q.path).map_err(|code| (code, "Invalid path".to_string()))?;
+    let (cwd, git) = state.snapshot();
 
-    let bytes = match &state.git {
+    let bytes = match &git {
         Some(svc) if q.source != "local" => {
             let source = parse_diff_source(&q)?;
             match &source {
@@ -395,7 +443,7 @@ pub async fn get_raw(
             }
         }
         _ => {
-            let target = resolve_safe_repo_path(&state.cwd, &clean_path)
+            let target = resolve_safe_repo_path(&cwd, &clean_path)
                 .map_err(|code| (code, "Access denied".to_string()))?;
             tokio::task::spawn_blocking(move || read_raw_limited(&target, MAX_RAW_FILE_BYTES))
                 .await
@@ -462,7 +510,8 @@ pub async fn get_branches(
     State(state): State<WebState>,
 ) -> Result<Json<BranchesResponse>, (StatusCode, String)> {
     let pull_strategy = GitxConfig::load().pull_strategy;
-    let Some(svc) = &state.git else {
+    let (_, git) = state.snapshot();
+    let Some(svc) = &git else {
         return Ok(Json(BranchesResponse {
             in_repo: false,
             can_mutate: false,
@@ -510,7 +559,8 @@ pub async fn switch_branch(
     Json(req): Json<SwitchBranchRequest>,
 ) -> Result<Json<GitActionResponse>, (StatusCode, String)> {
     validate_branch_name(&req.name).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    let Some(svc) = &state.git else {
+    let (_, git) = state.snapshot();
+    let Some(svc) = &git else {
         return Err((StatusCode::BAD_REQUEST, "Not a git repository".to_string()));
     };
     let status = svc
@@ -531,7 +581,8 @@ pub async fn switch_branch(
 pub async fn git_fetch(
     State(state): State<WebState>,
 ) -> Result<Json<GitActionResponse>, (StatusCode, String)> {
-    let Some(svc) = &state.git else {
+    let (_, git) = state.snapshot();
+    let Some(svc) = &git else {
         return Err((StatusCode::BAD_REQUEST, "Not a git repository".to_string()));
     };
     let status = svc
@@ -552,7 +603,8 @@ pub async fn git_fetch(
 pub async fn git_pull(
     State(state): State<WebState>,
 ) -> Result<Json<GitActionResponse>, (StatusCode, String)> {
-    let Some(svc) = &state.git else {
+    let (_, git) = state.snapshot();
+    let Some(svc) = &git else {
         return Err((StatusCode::BAD_REQUEST, "Not a git repository".to_string()));
     };
     let status = svc
@@ -572,7 +624,8 @@ pub async fn git_pull(
 }
 
 pub async fn get_prs(State(state): State<WebState>) -> Json<PrListResponse> {
-    let Some(svc) = &state.git else {
+    let (_, git) = state.snapshot();
+    let Some(svc) = &git else {
         return Json(PrListResponse::error(
             None,
             crate::git::PrErrorKind::UnsupportedRemote,

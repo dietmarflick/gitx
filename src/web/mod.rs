@@ -4,7 +4,7 @@ pub mod security;
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use anyhow::{Context, Result, anyhow};
 use axum::Router;
@@ -22,7 +22,8 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::event::AppEvent;
-use crate::git::GitService;
+use crate::explore::discover_child_repos;
+use crate::git::{GitService, RepoStatus};
 use crate::watcher::RepoWatcher;
 
 use self::security::{
@@ -32,13 +33,136 @@ use self::security::{
 
 pub const DEFAULT_PORT: u16 = 8787;
 
-#[derive(Clone)]
-pub struct WebState {
+pub struct ActiveWorkspace {
     pub cwd: PathBuf,
     pub git: Option<GitService>,
+    pub active_repo: Option<String>,
+    watcher: Option<RepoWatcher>,
+    watcher_bridge: Option<JoinHandle<()>>,
+}
+
+impl ActiveWorkspace {
+    fn stop_watcher(&mut self) {
+        if let Some(bridge) = self.watcher_bridge.take() {
+            bridge.abort();
+        }
+        self.watcher = None;
+    }
+}
+
+#[derive(Clone)]
+pub struct WebState {
+    pub root_cwd: PathBuf,
+    pub root_is_repo: bool,
+    pub active: Arc<RwLock<ActiveWorkspace>>,
     pub token: String,
     pub allow_network: bool,
     pub changes_tx: broadcast::Sender<()>,
+}
+
+impl WebState {
+    pub fn snapshot(&self) -> (PathBuf, Option<GitService>) {
+        let guard = self
+            .active
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (guard.cwd.clone(), guard.git.clone())
+    }
+
+    pub fn active_repo(&self) -> Option<String> {
+        let guard = self
+            .active
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.active_repo.clone()
+    }
+
+    pub fn root_name(&self) -> String {
+        self.root_cwd
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| self.root_cwd.display().to_string())
+    }
+
+    pub async fn switch_repo(
+        &self,
+        name: Option<String>,
+    ) -> Result<RepoStatus, (StatusCode, String)> {
+        if self.root_is_repo {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Repository switching is only available when opened in a non-git root folder."
+                    .to_string(),
+            ));
+        }
+
+        match name {
+            None => {
+                {
+                    let mut guard = self
+                        .active
+                        .write()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard.stop_watcher();
+                    guard.cwd = self.root_cwd.clone();
+                    guard.git = None;
+                    guard.active_repo = None;
+                }
+                let _ = self.changes_tx.send(());
+                Ok(RepoStatus::not_a_repo(self.root_name()))
+            }
+            Some(raw_name) => {
+                let trimmed = raw_name.trim();
+                if trimmed.is_empty()
+                    || trimmed.contains('/')
+                    || trimmed.contains('\\')
+                    || trimmed.contains('\0')
+                    || trimmed == "."
+                    || trimmed == ".."
+                {
+                    return Err((
+                        StatusCode::BAD_REQUEST,
+                        "Invalid repository name".to_string(),
+                    ));
+                }
+                let repos = discover_child_repos(&self.root_cwd);
+                let Some(child) = repos.into_iter().find(|r| r.name == trimmed) else {
+                    return Err((
+                        StatusCode::NOT_FOUND,
+                        format!("Repository '{trimmed}' not found"),
+                    ));
+                };
+                let discovered = GitService::discover(&child.path)
+                    .await
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                let Some(svc) = discovered else {
+                    return Err((
+                        StatusCode::BAD_REQUEST,
+                        format!("'{trimmed}' is not a valid Git repository"),
+                    ));
+                };
+                let (watcher, watcher_bridge) = start_web_watcher(Some(&svc), &self.changes_tx);
+                let status = svc
+                    .status()
+                    .await
+                    .unwrap_or_else(|_| RepoStatus::not_a_repo(svc.repo_name()));
+                {
+                    let mut guard = self
+                        .active
+                        .write()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard.stop_watcher();
+                    guard.cwd = child.path;
+                    guard.git = Some(svc);
+                    guard.active_repo = Some(child.name);
+                    guard.watcher = watcher;
+                    guard.watcher_bridge = watcher_bridge;
+                }
+                let _ = self.changes_tx.send(());
+                Ok(status)
+            }
+        }
+    }
 }
 
 pub struct ServerHandle {
@@ -49,8 +173,7 @@ pub struct ServerHandle {
     pub network_url: Option<String>,
     shutdown_tx: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<()>>,
-    _watcher: Option<Arc<RepoWatcher>>,
-    watcher_bridge: Option<JoinHandle<()>>,
+    active: Arc<RwLock<ActiveWorkspace>>,
 }
 
 impl std::fmt::Debug for ServerHandle {
@@ -71,8 +194,8 @@ impl ServerHandle {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
-        if let Some(bridge) = self.watcher_bridge.take() {
-            bridge.abort();
+        if let Ok(mut guard) = self.active.write() {
+            guard.stop_watcher();
         }
         if let Some(task) = self.task.take() {
             task.abort();
@@ -83,8 +206,8 @@ impl ServerHandle {
         if let Some(task) = self.task.take() {
             let _ = task.await;
         }
-        if let Some(bridge) = self.watcher_bridge.take() {
-            bridge.abort();
+        if let Ok(mut guard) = self.active.write() {
+            guard.stop_watcher();
         }
     }
 }
@@ -163,6 +286,8 @@ pub fn build_router(state: WebState) -> Router {
     let allow_network = state.allow_network;
     let api_router = Router::new()
         .route("/status", get(api::get_status))
+        .route("/repos", get(api::get_repos))
+        .route("/repos/switch", post(api::switch_repo))
         .route("/changes", get(api::get_changes))
         .route("/explore", get(api::get_explore))
         .route("/branches", get(api::get_branches))
@@ -433,6 +558,30 @@ fn detect_local_ip() -> Option<IpAddr> {
     }
 }
 
+fn start_web_watcher(
+    git: Option<&GitService>,
+    changes_tx: &broadcast::Sender<()>,
+) -> (Option<RepoWatcher>, Option<JoinHandle<()>>) {
+    let Some(svc) = git else {
+        return (None, None);
+    };
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<AppEvent>();
+    match RepoWatcher::start(svc.repo_root(), svc.git_dir(), ev_tx) {
+        Ok(w) => {
+            let tx = changes_tx.clone();
+            let bridge = tokio::spawn(async move {
+                while let Some(ev) = ev_rx.recv().await {
+                    if matches!(ev, AppEvent::RepoChanged) {
+                        let _ = tx.send(());
+                    }
+                }
+            });
+            (Some(w), Some(bridge))
+        }
+        Err(_) => (None, None),
+    }
+}
+
 pub async fn start_server(
     cwd: PathBuf,
     git: Option<GitService>,
@@ -459,30 +608,20 @@ pub async fn start_server(
     let token = generate_token();
     let (changes_tx, _) = broadcast::channel::<()>(32);
 
-    let (watcher, watcher_bridge) = match git.as_ref() {
-        Some(svc) => {
-            let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<AppEvent>();
-            match RepoWatcher::start(svc.repo_root(), svc.git_dir(), ev_tx) {
-                Ok(w) => {
-                    let tx = changes_tx.clone();
-                    let bridge = tokio::spawn(async move {
-                        while let Some(ev) = ev_rx.recv().await {
-                            if matches!(ev, AppEvent::RepoChanged) {
-                                let _ = tx.send(());
-                            }
-                        }
-                    });
-                    (Some(Arc::new(w)), Some(bridge))
-                }
-                Err(_) => (None, None),
-            }
-        }
-        None => (None, None),
-    };
+    let root_is_repo = git.is_some();
+    let (watcher, watcher_bridge) = start_web_watcher(git.as_ref(), &changes_tx);
+    let active = Arc::new(RwLock::new(ActiveWorkspace {
+        cwd: cwd.clone(),
+        git,
+        active_repo: None,
+        watcher,
+        watcher_bridge,
+    }));
 
     let state = WebState {
-        cwd,
-        git,
+        root_cwd: cwd,
+        root_is_repo,
+        active: Arc::clone(&active),
         token: token.clone(),
         allow_network,
         changes_tx,
@@ -511,8 +650,7 @@ pub async fn start_server(
         network_url,
         shutdown_tx: Some(shutdown_tx),
         task: Some(task),
-        _watcher: watcher,
-        watcher_bridge,
+        active,
     })
 }
 

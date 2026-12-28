@@ -577,3 +577,104 @@ Drahtlos-LAN-Adapter WLAN:
         "192.168.0.42"
     );
 }
+
+async fn raw_http_post_json(
+    addr: std::net::SocketAddr,
+    path: &str,
+    cookie: &str,
+    body: &str,
+) -> String {
+    let mut stream = TcpStream::connect(addr).await.expect("connect");
+    let req = format!(
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nCookie: {cookie}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        addr.port(),
+        body.len()
+    );
+    stream.write_all(req.as_bytes()).await.expect("write");
+    let mut buf = String::new();
+    stream.read_to_string(&mut buf).await.expect("read");
+    buf
+}
+
+#[tokio::test]
+async fn web_server_lists_and_switches_child_repos_and_back_to_root() {
+    let root = tempfile::tempdir().unwrap();
+    let child_repo = root.path().join("repo_a");
+    fs::create_dir_all(&child_repo).unwrap();
+    let run = |dir: &std::path::Path, args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("git command");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run(&child_repo, &["init", "-b", "main"]);
+    run(&child_repo, &["config", "user.name", "Test User"]);
+    run(&child_repo, &["config", "user.email", "test@example.com"]);
+    fs::write(child_repo.join("hello.txt"), "hi\n").unwrap();
+    run(&child_repo, &["add", "."]);
+    run(&child_repo, &["commit", "-m", "initial"]);
+
+    // Non-git folder with a nested grandchild repo (should NOT appear in /api/repos)
+    let nested = root.path().join("plain").join("deep_repo");
+    fs::create_dir_all(nested.join(".git")).unwrap();
+
+    let mut handle = start_server(root.path().to_path_buf(), None, 0, false)
+        .await
+        .expect("start server");
+    let addr = handle.addr;
+    let host = format!("127.0.0.1:{}", addr.port());
+    let cookie = format!("gitx_token={}", handle.token);
+    let cookie_hdr = [("Cookie", cookie.as_str())];
+
+    // Initial status is non-repo
+    let st = raw_http_get(addr, "/api/status", &host, &cookie_hdr).await;
+    assert_eq!(status_code(&st), 200);
+    assert!(st.contains("\"in_repo\":false"), "body: {st}");
+
+    // /api/repos lists only first-level git repos
+    let repos = raw_http_get(addr, "/api/repos", &host, &cookie_hdr).await;
+    assert_eq!(status_code(&repos), 200);
+    assert!(repos.contains("\"root_is_repo\":false"), "body: {repos}");
+    assert!(repos.contains("\"repo_a\""), "body: {repos}");
+    assert!(!repos.contains("deep_repo"), "body: {repos}");
+
+    // Reject path traversal
+    let bad = raw_http_post_json(addr, "/api/repos/switch", &cookie, "{\"name\":\"../etc\"}").await;
+    assert_eq!(status_code(&bad), 400);
+
+    // Switch into child repo_a
+    let sw = raw_http_post_json(addr, "/api/repos/switch", &cookie, "{\"name\":\"repo_a\"}").await;
+    assert_eq!(status_code(&sw), 200, "body: {sw}");
+    assert!(sw.contains("\"in_repo\":true"), "body: {sw}");
+
+    // Explore now shows only repo_a contents
+    let exp = raw_http_get(addr, "/api/explore", &host, &cookie_hdr).await;
+    assert_eq!(status_code(&exp), 200);
+    assert!(exp.contains("\"in_repo\":true"), "body: {exp}");
+    assert!(exp.contains("hello.txt"), "body: {exp}");
+    assert!(!exp.contains("plain"), "body: {exp}");
+
+    // /api/repos reports active_repo
+    let repos_active = raw_http_get(addr, "/api/repos", &host, &cookie_hdr).await;
+    assert!(
+        repos_active.contains("\"active_repo\":\"repo_a\""),
+        "body: {repos_active}"
+    );
+
+    // Switch back to root
+    let back = raw_http_post_json(addr, "/api/repos/switch", &cookie, "{\"name\":null}").await;
+    assert_eq!(status_code(&back), 200, "body: {back}");
+    assert!(back.contains("\"in_repo\":false"), "body: {back}");
+
+    let st_after = raw_http_get(addr, "/api/status", &host, &cookie_hdr).await;
+    assert!(st_after.contains("\"in_repo\":false"), "body: {st_after}");
+
+    handle.stop();
+}

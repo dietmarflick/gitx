@@ -12,12 +12,14 @@ use tokio::sync::{mpsc, oneshot};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::commands::{SlashCommand, SlashCommandId, filter_commands, match_exact_command};
+use crate::commands::{
+    SlashCommand, SlashCommandId, filter_commands_for_context, match_exact_command,
+};
 use crate::config::GitxConfig;
 use crate::event::AppEvent;
 use crate::explore::{
-    ExploreFileEntry, ExploreRow, ExploreStatus, all_dir_paths, build_visible_rows,
-    compute_display_prefix, default_expanded_dirs, load_explore_entries,
+    ChildRepo, ExploreFileEntry, ExploreRow, ExploreStatus, all_dir_paths, build_visible_rows,
+    compute_display_prefix, default_expanded_dirs, discover_child_repos, load_explore_entries,
 };
 use crate::git::{
     BranchEntry, CommitEntry, CommitFileChange, DiffDocument, DiffSource, EditorFileDocument,
@@ -107,6 +109,8 @@ pub struct ExploreState {
     pub expanded_dirs: HashSet<String>,
     pub rows: Vec<ExploreRow>,
     pub display_prefix: Option<String>,
+    pub child_repos: HashSet<String>,
+    pub active_child_repo: Option<String>,
     pub selected: usize,
     pub scroll_offset: usize,
     pub loading: bool,
@@ -261,7 +265,7 @@ impl Default for ShellStreamState {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct PromptState {
     pub text: String,
     pub cursor_bytes: usize,
@@ -270,11 +274,27 @@ pub struct PromptState {
     pub draft_before_history: String,
     pub menu_selected: usize,
     pub menu_dismissed: bool,
+    pub in_repo: bool,
+}
+
+impl Default for PromptState {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            cursor_bytes: 0,
+            history: Vec::new(),
+            history_idx: None,
+            draft_before_history: String::new(),
+            menu_selected: 0,
+            menu_dismissed: false,
+            in_repo: true,
+        }
+    }
 }
 
 impl PromptState {
     pub fn filtered_commands(&self) -> Vec<&'static SlashCommand> {
-        filter_commands(&self.text)
+        filter_commands_for_context(&self.text, self.in_repo)
     }
 
     pub fn is_menu_open(&self) -> bool {
@@ -460,6 +480,10 @@ struct ClickRecord {
 pub struct App {
     pub cwd: PathBuf,
     pub prev_cwd: Option<PathBuf>,
+    pub root_cwd: PathBuf,
+    pub root_is_repo: bool,
+    pub active_child_repo: Option<String>,
+    pub child_repos: Vec<ChildRepo>,
     pub git: Option<GitService>,
     pub repo_status: RepoStatus,
     pub workspace_mode: WorkspaceMode,
@@ -492,14 +516,28 @@ impl App {
         repo_status: RepoStatus,
         app_tx: mpsc::UnboundedSender<AppEvent>,
     ) -> Self {
+        let root_is_repo = git.is_some();
+        let child_repos = if root_is_repo {
+            Vec::new()
+        } else {
+            discover_child_repos(&cwd)
+        };
+        let prompt = PromptState {
+            in_repo: repo_status.in_repo,
+            ..PromptState::default()
+        };
         Self {
+            root_cwd: cwd.clone(),
             cwd,
             prev_cwd: None,
+            root_is_repo,
+            active_child_repo: None,
+            child_repos,
             git,
             repo_status,
             workspace_mode: WorkspaceMode::ShellStream,
             focus: FocusTarget::Prompt,
-            prompt: PromptState::default(),
+            prompt,
             shell: ShellStreamState::default(),
             layout_rects: LayoutRects::default(),
             should_quit: false,
@@ -518,6 +556,62 @@ impl App {
             touch_drag: None,
             last_click: None,
         }
+    }
+
+    pub fn root_name(&self) -> String {
+        self.root_cwd
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| self.root_cwd.display().to_string())
+    }
+
+    pub fn display_repo_label(&self) -> String {
+        if let Some(child) = &self.active_child_repo {
+            format!("{} / {child}", self.root_name())
+        } else {
+            self.repo_status.repo_name.clone()
+        }
+    }
+
+    pub fn switch_to_child_repo(&mut self, name: &str) {
+        if self.root_is_repo {
+            return;
+        }
+        let Some(child) = self.child_repos.iter().find(|r| r.name == name).cloned() else {
+            self.status_message = Some(format!("Repository '{name}' not found."));
+            return;
+        };
+        self.prev_cwd = Some(self.cwd.clone());
+        self.cwd = child.path.clone();
+        self.active_child_repo = Some(child.name.clone());
+        self.git = None;
+        self.status_message = Some(format!("Opening {}...", child.name));
+
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let tx = self.app_tx.clone();
+            let path = child.path;
+            tokio::spawn(async move {
+                let service = GitService::discover(&path).await.ok().flatten();
+                let _ = tx.send(AppEvent::RepoDiscovered { cwd: path, service });
+            });
+        }
+    }
+
+    pub fn switch_back_to_root(&mut self) {
+        if self.root_is_repo || self.active_child_repo.is_none() {
+            return;
+        }
+        self.prev_cwd = Some(self.cwd.clone());
+        self.cwd = self.root_cwd.clone();
+        self.active_child_repo = None;
+        self.git = None;
+        self.child_repos = discover_child_repos(&self.root_cwd);
+        let status = RepoStatus::not_a_repo(self.root_name());
+        self.prompt.in_repo = false;
+        self.apply_updated_status(status);
+        self.watcher_dirty = true;
+        self.status_message = Some(format!("Back to {}", self.root_name()));
+        self.open_explore();
     }
 
     pub fn is_busy(&self) -> bool {
@@ -578,8 +672,13 @@ impl App {
             }
             AppEvent::RepoDiscovered { cwd, service } => {
                 if self.cwd == cwd {
+                    let in_repo = service.is_some();
                     self.git = service;
+                    self.prompt.in_repo = in_repo;
                     self.watcher_dirty = true;
+                    if self.active_child_repo.is_some() && in_repo {
+                        self.open_explore();
+                    }
                     self.trigger_live_refresh();
                 }
             }
@@ -900,6 +999,7 @@ impl App {
             };
 
         self.repo_status = new_status;
+        self.prompt.in_repo = self.repo_status.in_repo;
 
         if let WorkspaceMode::Interactive(stack) = &mut self.workspace_mode
             && let Some(top) = stack.last_mut()
@@ -1420,7 +1520,19 @@ impl App {
     }
 
     pub fn submit_prompt_input(&mut self, raw: String) {
+        let trimmed_lower = raw.trim().to_ascii_lowercase();
+        if trimmed_lower == "/root" && self.active_child_repo.is_some() {
+            self.switch_back_to_root();
+            return;
+        }
+
         if let Some(cmd) = match_exact_command(&raw) {
+            if cmd.requires_repo && !self.repo_status.in_repo {
+                let msg = format!("{} requires a Git repository.", cmd.name);
+                self.status_message = Some(msg.clone());
+                self.push_info_block(raw, vec![Line::raw(msg)], 1);
+                return;
+            }
             self.execute_slash_command(cmd.id);
             return;
         }
@@ -1444,7 +1556,7 @@ impl App {
         }
 
         if raw.starts_with('/') {
-            let matches = filter_commands(&raw);
+            let matches = filter_commands_for_context(&raw, self.repo_status.in_repo);
             if matches.len() == 1 {
                 self.execute_slash_command(matches[0].id);
                 return;
@@ -1641,6 +1753,22 @@ impl App {
     }
 
     fn handle_o_key(&mut self) {
+        let child_repo_to_open = match &self.workspace_mode {
+            WorkspaceMode::Interactive(stack) => match stack.last() {
+                Some(ViewFrame::Explore(s)) if s.active_child_repo.is_none() => s
+                    .rows
+                    .get(s.selected)
+                    .filter(|r| r.is_dir && r.depth == 0 && s.child_repos.contains(&r.name))
+                    .map(|r| r.name.clone()),
+                _ => None,
+            },
+            WorkspaceMode::ShellStream => None,
+        };
+        if let Some(repo_name) = child_repo_to_open {
+            self.switch_to_child_repo(&repo_name);
+            return;
+        }
+
         let url = match &self.workspace_mode {
             WorkspaceMode::Interactive(stack) => match stack.last() {
                 Some(ViewFrame::PrDetail(s)) => Some(s.pr.url.clone()),
@@ -1997,14 +2125,23 @@ impl App {
         }
     }
 
-    fn open_explore(&mut self) {
+    pub fn open_explore(&mut self) {
         let req_id = self.alloc_request_id();
         let prefix = compute_display_prefix(&self.cwd, self.git.as_ref());
+        let child_repo_names: HashSet<String> =
+            if !self.root_is_repo && self.active_child_repo.is_none() {
+                self.child_repos = discover_child_repos(&self.root_cwd);
+                self.child_repos.iter().map(|r| r.name.clone()).collect()
+            } else {
+                HashSet::new()
+            };
         let frame = ViewFrame::Explore(Box::new(ExploreState {
             entries: Vec::new(),
             expanded_dirs: HashSet::new(),
             rows: Vec::new(),
             display_prefix: prefix,
+            child_repos: child_repo_names,
+            active_child_repo: self.active_child_repo.clone(),
             selected: 0,
             scroll_offset: 0,
             loading: true,
