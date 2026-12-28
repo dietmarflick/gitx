@@ -662,7 +662,7 @@ impl App {
             AppEvent::WebServerStarted(handle) => {
                 let url = handle.url().to_string();
                 let addr = handle.addr;
-                let mut lines = vec![Line::raw("gitx web UI:"), Line::raw(url)];
+                let mut lines = vec![Line::raw("gitx web UI:"), Line::raw(url.clone())];
                 if let Some(net_url) = &handle.network_url {
                     lines.push(Line::raw(format!("Network: {net_url}")));
                 }
@@ -674,6 +674,30 @@ impl App {
                     format!("Listening on {addr} (loopback only). Stops on /quit.")
                 };
                 lines.push(Line::raw(listen_note));
+                if handle.allow_network {
+                    let qr_url = handle.network_url.as_deref().unwrap_or(&url);
+                    if handle.network_url.is_none() {
+                        lines.push(Line::raw(format!(
+                            "Could not detect a LAN IP; showing loopback URL (server listening on {addr})."
+                        )));
+                    }
+                    match crate::web::render_qr_lines(qr_url) {
+                        Ok(qr_lines) => {
+                            lines.push(Line::raw(String::new()));
+                            lines.extend(qr_lines);
+                            lines.push(Line::raw(String::new()));
+                            if handle.network_url.is_some() {
+                                lines.push(Line::raw(
+                                    "Scan with your phone on the same network (HTTP without TLS)."
+                                        .to_string(),
+                                ));
+                            }
+                        }
+                        Err(err) => {
+                            lines.push(Line::raw(format!("Failed to generate QR code: {err}")));
+                        }
+                    }
+                }
                 self.web_server = Some(*handle);
                 self.push_info_block("/web".to_string(), lines, 0);
             }
@@ -1501,7 +1525,6 @@ impl App {
             SlashCommandId::Prs => self.open_prs(),
             SlashCommandId::Explore => self.open_explore(),
             SlashCommandId::Web => self.start_web_server(crate::web::DEFAULT_PORT),
-            SlashCommandId::Qr => self.show_web_qr_code(),
             SlashCommandId::Clear => {
                 self.shell.blocks.clear();
                 self.shell.show_logo = false;
@@ -1516,7 +1539,7 @@ impl App {
                 self.shell.next_block_id += 1;
                 let help_lines = vec![
                     Line::raw(
-                        "Slash commands: /commits, /tree, /changes, /branches, /fetch, /pull, /prs, /explore, /web [port], /qr, /clear, /help, /quit",
+                        "Slash commands: /commits, /tree, /changes, /branches, /fetch, /pull, /prs, /explore, /web [port], /clear, /help, /quit",
                     ),
                     Line::raw(
                         "Navigation:     Up/Down move | Enter open | Left/Right fold | c fold all | Esc back",
@@ -1589,64 +1612,6 @@ impl App {
                 }
             }
         });
-    }
-
-    fn show_web_qr_code(&mut self) {
-        let Some(handle) = &self.web_server else {
-            self.push_info_block(
-                "/qr".to_string(),
-                vec![Line::raw(
-                    "Web UI is not running. Start it with /web [port] or launch gitx -wn.",
-                )],
-                1,
-            );
-            return;
-        };
-
-        let (qr_url, note) = if handle.allow_network {
-            if let Some(net_url) = &handle.network_url {
-                (
-                    net_url.clone(),
-                    Some(
-                        "Scan with your phone on the same network (HTTP without TLS).".to_string(),
-                    ),
-                )
-            } else {
-                (
-                    handle.url().to_string(),
-                    Some(format!(
-                        "Could not detect a LAN IP; showing loopback URL (server listening on {}).",
-                        handle.addr
-                    )),
-                )
-            }
-        } else {
-            (
-                handle.url().to_string(),
-                Some(
-                    "Note: web UI is loopback-only (127.0.0.1). Restart with `gitx -wn` to connect from a mobile device."
-                        .to_string(),
-                ),
-            )
-        };
-
-        match crate::web::render_qr_lines(&qr_url) {
-            Ok(mut lines) => {
-                lines.push(Line::raw(String::new()));
-                lines.push(Line::raw(qr_url));
-                if let Some(note) = note {
-                    lines.push(Line::raw(note));
-                }
-                self.push_info_block("/qr".to_string(), lines, 0);
-            }
-            Err(err) => {
-                self.push_info_block(
-                    "/qr".to_string(),
-                    vec![Line::raw(format!("Failed to generate QR code: {err}"))],
-                    1,
-                );
-            }
-        }
     }
 
     fn handle_p_key(&mut self) {

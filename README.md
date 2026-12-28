@@ -26,7 +26,7 @@ irm https://raw.githubusercontent.com/dietmarflick/gitx/main/install.ps1 | iex
 
 Optional environment variable overrides:
 - `GITX_VERSION` — install a specific release tag (default: `latest`, e.g. `v0.1.0`)
-- `GITX_INSTALL_DIR` — override target bin directory (defaults to `$PREFIX/bin` on Termux or `~/.local/bin` on Linux, and `%LOCALAPPDATA%\Programs\gitx\bin` on Windows)
+- `GITX_INSTALL_DIR` — override target bin directory (defaults to `$PREFIX/bin` on Termux or `/usr/local/bin` on Linux, and `%LOCALAPPDATA%\Programs\gitx\bin` on Windows)
 
 Run `gitx` in any repository:
 
@@ -65,7 +65,6 @@ Type `/` in the prompt (or tap the **` / `** pill at the bottom-right) to open a
 | :--- | :--- |
 | `/explore` | Browse folder files as a color-coded tree |
 | `/web [port]` | Start the read-only browser UI (loopback only, default port `8787`) |
-| `/qr` | Show a scannable QR code for the running web UI URL |
 | `/changes` | View staged, unstaged, and untracked changes |
 | `/commits` | Browse repository commit history |
 | `/tree` | Visual Git commit graph & branch topology |
