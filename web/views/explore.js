@@ -167,15 +167,18 @@ export function createExploreView(ctx) {
     const rows = [];
     flatten(tree, expanded, 0, rows);
     const childRepos = ctx.getChildRepos ? ctx.getChildRepos() : null;
+    const childRepoStatuses = ctx.getChildRepoStatuses ? ctx.getChildRepoStatuses() : {};
     for (const item of rows) {
       const isChildRepo = Boolean(
         !inRepo && item.isDir && item.depth === 0 && childRepos && childRepos.has(item.name),
       );
       const badge = item.isDir && item.status === 'Clean' ? '' : exploreBadge(item.status);
       const isOpen = expanded.has(item.relPath);
+      const repoStatus = isChildRepo ? (childRepoStatuses[item.name] || 'clean') : 'clean';
+      const repoStatusClass = repoStatus && repoStatus !== 'clean' ? ` status-${repoStatus}` : '';
       const repoBadge = isChildRepo
         ? el('button', {
-            class: 'repo-git-badge',
+            class: `repo-git-badge${repoStatusClass}`,
             type: 'button',
             title: `Open ${item.name} as Git repository`,
             'aria-label': `Open ${item.name} as Git repository`,

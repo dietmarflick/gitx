@@ -18,8 +18,16 @@
           <button id="repo-root-crumb" class="repo-crumb" type="button" title="Switch back to root folder" hidden></button>
           <span id="repo-crumb-sep" class="repo-crumb-sep" aria-hidden="true" hidden>/</span>
           <span id="repo-name" class="repo-name">gitx</span>
+          <span id="repo-switcher-wrap" class="repo-switcher-wrap" hidden>
+            <button id="repo-name-btn" class="repo-name-btn" type="button" aria-haspopup="listbox" aria-expanded="false" title="Switch repository">
+              <span id="repo-name-btn-label" class="repo-name-btn-label"></span>
+              <svg class="repo-caret" viewBox="0 0 12 12" width="10" height="10" fill="currentColor" aria-hidden="true">
+                <path d="M2.25 4.25L6 8.25L9.75 4.25H2.25Z"/>
+              </svg>
+            </button>
+            <div id="repo-menu" class="repo-menu" role="listbox" aria-label="Switch repository" hidden></div>
+          </span>
         </span>
-        <select id="repo-switcher" class="repo-switcher" aria-label="Switch repository" hidden></select>
         <span id="branch-pill" class="branch-pill" title="Current branch">—</span>
         <div id="status-chips" class="status-chips" aria-label="Repository status"></div>
       </div>

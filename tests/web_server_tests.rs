@@ -638,12 +638,23 @@ async fn web_server_lists_and_switches_child_repos_and_back_to_root() {
     assert_eq!(status_code(&st), 200);
     assert!(st.contains("\"in_repo\":false"), "body: {st}");
 
-    // /api/repos lists only first-level git repos
+    // /api/repos lists only first-level git repos and their statuses
     let repos = raw_http_get(addr, "/api/repos", &host, &cookie_hdr).await;
     assert_eq!(status_code(&repos), 200);
     assert!(repos.contains("\"root_is_repo\":false"), "body: {repos}");
     assert!(repos.contains("\"repo_a\""), "body: {repos}");
+    assert!(repos.contains("\"repo_a\":\"clean\""), "body: {repos}");
     assert!(!repos.contains("deep_repo"), "body: {repos}");
+
+    // Modify a file in repo_a and confirm repo_statuses reflects unstaged change
+    fs::write(child_repo.join("hello.txt"), "modified\n").unwrap();
+    let repos_dirty = raw_http_get(addr, "/api/repos", &host, &cookie_hdr).await;
+    assert_eq!(status_code(&repos_dirty), 200);
+    assert!(
+        repos_dirty.contains("\"repo_a\":\"unstaged\""),
+        "body: {repos_dirty}"
+    );
+    fs::write(child_repo.join("hello.txt"), "hi\n").unwrap();
 
     // Reject path traversal
     let bad = raw_http_post_json(addr, "/api/repos/switch", &cookie, "{\"name\":\"../etc\"}").await;
